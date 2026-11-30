@@ -121,17 +121,15 @@ function formatAriary(amount) {
 
 function getDisplayedAriary() {
   if (testRunState?.active) {
-    const prev = completedAriaryByLesson.get(testRunState.lessonId) || 0;
-    return totalCompletedAriary - prev + testRunState.ariary;
+    const previous = completedAriaryByLesson.get(testRunState.lessonId) || 0;
+    return totalCompletedAriary - previous + testRunState.ariary;
   }
   return totalCompletedAriary;
 }
 
 function renderEarnedAriary() {
   const badge = $("earned-ariary");
-  if (badge) {
-    badge.textContent = `Vola azo: ${formatAriary(getDisplayedAriary())}`;
-  }
+  if (badge) badge.textContent = `Vola azo: ${formatAriary(getDisplayedAriary())}`;
 }
 
 function setBusy(value) {
@@ -275,7 +273,8 @@ async function logEvent(eventType, item = null, payload = {}) {
 }
 
 async function logApiUsage({
-  requestId, attemptId, itemId, operation, model, status, cost, usage, audioDurationMs
+  requestId, attemptId, itemId, operation, model, status, cost, usage,
+  audioDurationMs
 }) {
   if (!currentUser) return;
   const { error } = await supabaseClient.from("learn_api_usage").insert({
@@ -373,11 +372,11 @@ async function loadTotalEarnedAriary() {
 
   const attemptsByRun = new Map();
   if (!attemptsErr && attemptsData) {
-    for (const a of attemptsData) {
-      if (!a.test_run_id) continue;
-      const list = attemptsByRun.get(a.test_run_id) || [];
-      list.push(a);
-      attemptsByRun.set(a.test_run_id, list);
+    for (const attempt of attemptsData) {
+      if (!attempt.test_run_id) continue;
+      const list = attemptsByRun.get(attempt.test_run_id) || [];
+      list.push(attempt);
+      attemptsByRun.set(attempt.test_run_id, list);
     }
   }
 
@@ -387,8 +386,8 @@ async function loadTotalEarnedAriary() {
     let runAriary = 0;
 
     if (runAttempts.length > 0 && count > 0) {
-      for (const a of runAttempts) {
-        runAriary += getWordEarnedAriary(count, a.final_score);
+      for (const attempt of runAttempts) {
+        runAriary += getWordEarnedAriary(count, attempt.final_score);
       }
     } else if (count > 0) {
       runAriary = Math.round(
@@ -450,7 +449,9 @@ async function loadItems(lessonId) {
   showMessage("Maka ny teny …");
   const { data, error } = await supabaseClient
     .from("learn_learner_items")
-    .select("id, lesson_id, order_index, prompt_mg, target_de, tts_audio_path, max_reward_eur")
+    .select(
+      "id, lesson_id, order_index, prompt_mg, target_de, tts_audio_path, max_reward_eur"
+    )
     .eq("lesson_id", lessonId)
     .order("order_index");
 
@@ -467,7 +468,7 @@ async function loadItems(lessonId) {
   testRunState = null;
   wordCheckArmed = false;
 
-  const lesson = lessons.find(v => v.id === lessonId);
+  const lesson = lessons.find(value => value.id === lessonId);
   $("lesson-title").textContent = lesson?.title || "";
 
   await loadLearnerProgress();
@@ -502,7 +503,10 @@ async function loadLearnerProgress() {
   }
 
   for (const attempt of data || []) {
-    if (attempt.evaluation_status === "complete" && Number(attempt.final_score) === 1) {
+    if (
+      attempt.evaluation_status === "complete" &&
+      Number(attempt.final_score) === 1
+    ) {
       passedWordChecks.add(attempt.item_id);
     }
   }
@@ -552,15 +556,20 @@ async function loadTestEligibility(lessonId) {
   const runs = data || [];
   for (const run of runs) {
     if (run.status !== "in_progress") continue;
-    const { error: updateErr } = await supabaseClient
+    const { error: updateError } = await supabaseClient
       .from("learn_test_runs")
-      .update({ status: "abandoned", completed_at: new Date().toISOString() })
+      .update({
+        status: "abandoned",
+        completed_at: new Date().toISOString()
+      })
       .eq("id", run.id)
       .eq("user_id", currentUser.id);
-    if (!updateErr) run.status = "abandoned";
+    if (!updateError) run.status = "abandoned";
   }
 
-  const validRun = runs.find(r => r.status === "completed" && !r.voided_at) || null;
+  const validRun =
+    runs.find(run => run.status === "completed" && !run.voided_at) || null;
+
   testEligibility.starts = runs.length;
   testEligibility.completed = Boolean(validRun);
   testEligibility.latestCompletedScore = validRun ? validRun.final_score : null;
@@ -568,7 +577,11 @@ async function loadTestEligibility(lessonId) {
     Boolean(validRun) && Number(validRun.final_score) >= 0.9999;
   testEligibility.latestCompletedAriary = validRun
     ? completedAriaryByLesson.get(lessonId) ||
-      Math.round((Number(validRun.final_score) || 0) * items.length * getWordMaxAriary(items.length))
+      Math.round(
+        (Number(validRun.final_score) || 0) *
+        items.length *
+        getWordMaxAriary(items.length)
+      )
     : 0;
 
   renderTestControls();
@@ -587,7 +600,8 @@ function renderTestControls() {
 
   if (active) {
     status.textContent =
-      `Mandeha ny fitsapana: teny ${testRunState.index} amin'ny ${testRunState.queue.length} voavaly.`;
+      `Mandeha ny fitsapana: teny ${testRunState.index} amin'ny ` +
+      `${testRunState.queue.length} voavaly.`;
     reward.textContent = `Vola vonjimaika: ${formatAriary(testRunState.ariary)}`;
     reward.classList.remove("hidden");
     startBtn.textContent = "Hanomboka ny fitsapana";
@@ -599,7 +613,8 @@ function renderTestControls() {
 
   if (testEligibility.loadFailed) {
     startBtn.textContent = "Hanomboka ny fitsapana";
-    status.textContent = "Tsy voaray ny satan'ny fitsapana. Avereno sokafana ny pejy.";
+    status.textContent =
+      "Tsy voaray ny satan'ny fitsapana. Avereno sokafana ny pejy.";
     startBtn.disabled = true;
     return;
   }
@@ -694,7 +709,8 @@ function updateWordCheckButton() {
   const btn = $("word-check-button");
   if (!btn) return;
   const item = currentItem();
-  btn.disabled = !item || isBusy || wordCheckArmed || Boolean(testRunState?.active);
+  btn.disabled =
+    !item || isBusy || wordCheckArmed || Boolean(testRunState?.active);
 }
 
 function getTtsUrl(path) {
@@ -803,7 +819,9 @@ function renderItem({ keepMessage = false } = {}) {
 
 function revealTranslation() {
   const item = currentItem();
-  if (!item || testRunState?.active || wordCheckArmed || recordingMode === "word_check") return;
+  if (!item || testRunState?.active || wordCheckArmed || recordingMode === "word_check") {
+    return;
+  }
   $("translation").textContent = item.target_de;
   $("translation").classList.remove("hidden");
   usedTranslationForCurrentItem = true;
@@ -816,7 +834,9 @@ async function playTts() {
     showMessage("Tsy misy feo ho an'ity teny ity.", true);
     return;
   }
-  if (testRunState?.active || wordCheckArmed || recordingMode === "word_check") return;
+  if (testRunState?.active || wordCheckArmed || recordingMode === "word_check") {
+    return;
+  }
 
   const player = $("tts-player");
   player.src = getTtsUrl(item.tts_audio_path);
@@ -853,13 +873,20 @@ async function requestAudioStream() {
     );
   }
   return navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true
+    }
   });
 }
 
 function configureRecorder(stream, mode, item) {
   const mimeType = chooseRecorderMimeType();
-  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+  const recorder = new MediaRecorder(
+    stream,
+    mimeType ? { mimeType } : undefined
+  );
 
   mediaRecorder = recorder;
   recordingStream = stream;
@@ -910,15 +937,16 @@ function configureRecorder(stream, mode, item) {
       updateWordCheckButton();
 
       if (testRunState?.active) {
-        const msg = "Nisy olana ara-teknika tamin'ny fandraisam-peo. Najanona ny fitsapana.";
-        await abandonLessonTest(msg);
-        showAnalysisNotice("Najanona ny fitsapana", msg, true);
+        const message =
+          "Nisy olana ara-teknika tamin'ny fandraisam-peo. Najanona ny fitsapana.";
+        await abandonLessonTest(message);
+        showAnalysisNotice("Najanona ny fitsapana", message, true);
         return;
       }
 
-      const msg = "Tsy voakarakara ny feo noraisina.";
-      showMessage(msg, true);
-      showAnalysisNotice("Tsy nahomby ny fandraisam-peo", msg, true);
+      const message = "Tsy voakarakara ny feo noraisina.";
+      showMessage(message, true);
+      showAnalysisNotice("Tsy nahomby ny fandraisam-peo", message, true);
     });
   }, { once: true });
 }
@@ -936,7 +964,11 @@ async function startPracticeRecording() {
     showMessage("Manomana ny mikrô … Mifarana ho azy afaka 20 segondra.");
     const stream = await requestAudioStream();
     configureRecorder(stream, "practice", item);
-    mediaRecorder.addEventListener("start", () => onPracticeRecorderStarted(item), { once: true });
+    mediaRecorder.addEventListener(
+      "start",
+      () => onPracticeRecorderStarted(item),
+      { once: true }
+    );
     mediaRecorder.start(RECORDING_CHUNK_MS);
   } catch (error) {
     console.error(error);
@@ -954,7 +986,11 @@ function onPracticeRecorderStarted(item) {
   $("stop-button").disabled = false;
   showMessage("Mandeha ny fandraisam-peo. Tsindrio ny « Vita » rehefa tapitra.");
 
-  logEvent("recording_started", item, { mode: "practice", timeLimitMs: PRACTICE_RECORDING_LIMIT_MS });
+  logEvent("recording_started", item, {
+    mode: "practice",
+    timeLimitMs: PRACTICE_RECORDING_LIMIT_MS
+  });
+
   recordingDeadlineTimer = window.setTimeout(() => {
     if (mediaRecorder?.state === "recording") {
       manualStop = false;
@@ -969,7 +1005,9 @@ function armWordCheck() {
     return;
   }
   const item = currentItem();
-  if (!item || isBusy || mediaRecorder || wordCheckArmed || testRunState?.active) return;
+  if (!item || isBusy || mediaRecorder || wordCheckArmed || testRunState?.active) {
+    return;
+  }
 
   wordCheckArmed = true;
   renderItem();
@@ -988,14 +1026,20 @@ async function startWordCheckRecording() {
     return;
   }
   const item = currentItem();
-  if (!item || !wordCheckArmed || isBusy || mediaRecorder || testRunState?.active) return;
+  if (!item || !wordCheckArmed || isBusy || mediaRecorder || testRunState?.active) {
+    return;
+  }
 
   setBusy(true);
   showMessage("Manomana ny mikrô …");
   try {
     const stream = await requestAudioStream();
     configureRecorder(stream, "word_check", item);
-    mediaRecorder.addEventListener("start", () => onWordCheckRecorderStarted(item), { once: true });
+    mediaRecorder.addEventListener(
+      "start",
+      () => onWordCheckRecorderStarted(item),
+      { once: true }
+    );
     mediaRecorder.start(RECORDING_CHUNK_MS);
   } catch (error) {
     console.error(error);
@@ -1099,7 +1143,11 @@ async function startTestRecording() {
     showMessage("Manomana ny mikrô …");
     const stream = await requestAudioStream();
     configureRecorder(stream, "test", item);
-    mediaRecorder.addEventListener("start", () => onTestRecorderStarted(item), { once: true });
+    mediaRecorder.addEventListener(
+      "start",
+      () => onTestRecorderStarted(item),
+      { once: true }
+    );
     mediaRecorder.start(RECORDING_CHUNK_MS);
   } catch (error) {
     console.error(error);
@@ -1180,7 +1228,10 @@ async function finishRecording() {
 
   if (timeLimitMs !== null) durationMs = Math.min(timeLimitMs, durationMs);
   if ((mode === "word_check" || mode === "test") && wordCheckStartedAt !== null) {
-    durationMs = Math.min(timeLimitMs, Math.max(0, performance.now() - wordCheckStartedAt));
+    durationMs = Math.min(
+      timeLimitMs,
+      Math.max(0, performance.now() - wordCheckStartedAt)
+    );
   }
 
   if (!item || !mediaRecorder) {
@@ -1215,12 +1266,15 @@ async function finishRecording() {
     updateWordCheckButton();
 
     if (mode === "test") {
-      const msg = "Tsy nisy feo voaray. Najanona ny fitsapana.";
-      await abandonLessonTest(msg);
-      showAnalysisNotice("Najanona ny fitsapana", msg, true);
+      const message = "Tsy nisy feo voaray. Najanona ny fitsapana.";
+      await abandonLessonTest(message);
+      showAnalysisNotice("Najanona ny fitsapana", message, true);
     } else {
-      const msg = "Tsy nisy feo voaray. Andramo indray azafady.";
-      showAnalysisNotice("Tsy nisy feo", msg, true);
+      showAnalysisNotice(
+        "Tsy nisy feo",
+        "Tsy nisy feo voaray. Andramo indray azafady.",
+        true
+      );
     }
     return;
   }
@@ -1235,11 +1289,25 @@ async function finishRecording() {
   await logEvent(
     mode === "word_check" ? "word_check_completed" : "recording_stopped",
     item,
-    { mode, durationMs, timeLimitMs, endReason, ...(testRunId ? { testRunId } : {}) }
+    {
+      mode,
+      durationMs,
+      timeLimitMs,
+      endReason,
+      ...(testRunId ? { testRunId } : {})
+    }
   );
 
   await evaluateRecording({
-    item, sourceBlob, mode, testRunId, startedAt, promptTime, durationMs, timeLimitMs, endReason
+    item,
+    sourceBlob,
+    mode,
+    testRunId,
+    startedAt,
+    promptTime,
+    durationMs,
+    timeLimitMs,
+    endReason
   });
 }
 
@@ -1269,9 +1337,9 @@ async function startLessonTest() {
   }
 
   if (testEligibility.completed) {
-    const prevAriary = formatAriary(testEligibility.latestCompletedAriary);
+    const previous = formatAriary(testEligibility.latestCompletedAriary);
     const confirmed = window.confirm(
-      `Efa manana vokatra ianao (${prevAriary}). ` +
+      `Efa manana vokatra ianao (${previous}). ` +
       "Raha vitanao ny fitsapana vaovao dia hisolo ny vokatra teo aloha izany, " +
       "na dia kely kokoa aza ny vola azo. Raha ajanona eny an-tenantenany dia mijanona ny teo aloha. " +
       "Hanomboka fitsapana vaovao ve?"
@@ -1284,7 +1352,11 @@ async function startLessonTest() {
 
   const { data, error } = await supabaseClient
     .from("learn_test_runs")
-    .insert({ user_id: currentUser.id, lesson_id: lessonId, status: "in_progress" })
+    .insert({
+      user_id: currentUser.id,
+      lesson_id: lessonId,
+      status: "in_progress"
+    })
     .select("id")
     .single();
 
@@ -1351,7 +1423,11 @@ async function abandonLessonTest(message) {
 
   if (error) console.error("Could not abandon test:", error);
 
-  await logEvent("test_abandoned", null, { lessonId, testRunId: runId, reason: message });
+  await logEvent("test_abandoned", null, {
+    lessonId,
+    testRunId: runId,
+    reason: message
+  });
 
   testRunState = null;
   setBusy(false);
@@ -1369,9 +1445,9 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
   const numericScore = Number(score);
 
   if (![0, 0.75, 1].includes(numericScore)) {
-    const msg = "Nisy olana ara-teknika tamin'ny naoty. Najanona ny fitsapana.";
-    await abandonLessonTest(msg);
-    showAnalysisNotice("Najanona ny fitsapana", msg, true);
+    const message = "Nisy olana ara-teknika tamin'ny naoty. Najanona ny fitsapana.";
+    await abandonLessonTest(message);
+    showAnalysisNotice("Najanona ny fitsapana", message, true);
     return;
   }
 
@@ -1391,8 +1467,8 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
     renderItem({ keepMessage: true });
     renderTestControls();
     showMessage(
-      `Voatahiry (+${formatAriary(earned)}). ${run.index} amin'ny ${run.queue.length} vita. ` +
-      `Vola vonjimaika: ${formatAriary(run.ariary)}`
+      `Voatahiry (+${formatAriary(earned)}). ${run.index} amin'ny ` +
+      `${run.queue.length} vita. Vola vonjimaika: ${formatAriary(run.ariary)}`
     );
     return;
   }
@@ -1409,9 +1485,9 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
 
   if (error) {
     console.error("Could not complete test:", error);
-    const msg = "Tsy voatahiry tsara ny fitsapana. Najanona ny fitsapana.";
-    await abandonLessonTest(msg);
-    showAnalysisNotice("Tsy voatahiry", msg, true);
+    const message = "Tsy voatahiry tsara ny fitsapana. Najanona ny fitsapana.";
+    await abandonLessonTest(message);
+    showAnalysisNotice("Tsy voatahiry", message, true);
     return;
   }
 
@@ -1428,7 +1504,8 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
 
   const previousLessonAriary = completedAriaryByLesson.get(lessonId) || 0;
   completedAriaryByLesson.set(lessonId, finalAriary);
-  totalCompletedAriary = totalCompletedAriary - previousLessonAriary + finalAriary;
+  totalCompletedAriary =
+    totalCompletedAriary - previousLessonAriary + finalAriary;
 
   testRunState = null;
   renderEarnedAriary();
@@ -1443,7 +1520,8 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
   $("analysis-modal-result").appendChild(finishLine);
 
   showMessage(
-    `Vita ny fitsapana. Isa: ${finalScore.toFixed(2)} · Vola azo: ${formatAriary(finalAriary)}.`
+    `Vita ny fitsapana. Isa: ${finalScore.toFixed(2)} · ` +
+    `Vola azo: ${formatAriary(finalAriary)}.`
   );
 }
 
@@ -1459,7 +1537,15 @@ function getRecordingFileExtension(blob) {
 }
 
 async function evaluateRecording({
-  item, sourceBlob, mode, testRunId, startedAt, promptTime, durationMs, timeLimitMs, endReason
+  item,
+  sourceBlob,
+  mode,
+  testRunId,
+  startedAt,
+  promptTime,
+  durationMs,
+  timeLimitMs,
+  endReason
 }) {
   setBusy(true);
   showAnalysisLoading("Manomana ny feo …");
@@ -1476,9 +1562,9 @@ async function evaluateRecording({
     setBusy(false);
 
     if (mode === "test") {
-      const msg = "Nisy olana ara-teknika tamin'ny feo. Najanona ny fitsapana.";
-      await abandonLessonTest(msg);
-      showAnalysisNotice("Najanona ny fitsapana", msg, true);
+      const message = "Nisy olana ara-teknika tamin'ny feo. Najanona ny fitsapana.";
+      await abandonLessonTest(message);
+      showAnalysisNotice("Najanona ny fitsapana", message, true);
       return;
     }
 
@@ -1493,10 +1579,11 @@ async function evaluateRecording({
   } catch (error) {
     console.error("Could not get attempt number:", error);
     wordCheckArmed = false;
+
     if (mode === "test") {
-      const msg = "Tsy voatahiry ny andrana. Najanona ny fitsapana.";
-      await abandonLessonTest(msg);
-      showAnalysisNotice("Najanona ny fitsapana", msg, true);
+      const message = "Tsy voatahiry ny andrana. Najanona ny fitsapana.";
+      await abandonLessonTest(message);
+      showAnalysisNotice("Najanona ny fitsapana", message, true);
     } else {
       resetRecordingUi();
       setBusy(false);
@@ -1515,36 +1602,93 @@ async function evaluateRecording({
 
   showAnalysisLoading("Eo am-panombanana ny valinteny … Mety haharitra segondra vitsy izany.");
 
-  const [uploadResult, pronunciationResult] = await Promise.allSettled([
-    uploadRecording(audioPath, sourceBlob),
-    callPronunciationModel({ apiKey: currentApiKey, item, wavBlob: wavForAnalysis })
+  const [uploadResult, transcriptResult, ipaResult] = await Promise.all([
+    uploadRecording(audioPath, sourceBlob).then(
+      value => ({ status: "fulfilled", value }),
+      reason => ({ status: "rejected", reason })
+    ),
+    callAudioOnlyTask({
+      apiKey: currentApiKey,
+      wavBlob: wavForAnalysis,
+      task: "transcription"
+    }).then(
+      value => ({ status: "fulfilled", value }),
+      reason => ({ status: "rejected", reason })
+    ),
+    callAudioOnlyTask({
+      apiKey: currentApiKey,
+      wavBlob: wavForAnalysis,
+      task: "ipa"
+    }).then(
+      value => ({ status: "fulfilled", value }),
+      reason => ({ status: "rejected", reason })
+    )
   ]);
 
   const uploadSucceeded = uploadResult.status === "fulfilled";
-  const pronunciationSucceeded = pronunciationResult.status === "fulfilled";
-  const pronunciation = pronunciationSucceeded ? pronunciationResult.value : null;
+  const transcriptSucceeded = transcriptResult.status === "fulfilled";
+  const ipaSucceeded = ipaResult.status === "fulfilled";
 
-  let recognized = null;
+  const transcript = transcriptSucceeded ? transcriptResult.value : null;
+  const ipaResultValue = ipaSucceeded ? ipaResult.value : null;
+  const heardText = transcript?.heardText || "";
+  const ipa = ipaResultValue?.ipa || "";
+
+  const recognized =
+    transcriptSucceeded &&
+    normalizeWord(heardText) === normalizeWord(item.target_de);
+
+  let comparison = null;
+  let comparisonError = null;
+
+  if (recognized && ipaSucceeded) {
+    showAnalysisLoading("Ampitahaina amin'ny teny kendrena ny fanononana …");
+    try {
+      comparison = await comparePronunciationWithLuna({
+        apiKey: currentApiKey,
+        target: item.target_de,
+        ipa
+      });
+    } catch (error) {
+      comparisonError = error;
+      console.error("Luna pronunciation comparison failed:", error);
+    }
+  }
+
   let finalScore = null;
   let phonemeScore = null;
   let evaluationStatus = "complete";
   const errors = [];
 
-  if (pronunciationSucceeded) {
-    recognized = normalizeWord(pronunciation.heardText) === normalizeWord(item.target_de);
-    phonemeScore = pronunciation.match ? 1 : 0;
-    finalScore = !recognized ? 0 : pronunciation.match ? 1 : 0.75;
-  } else {
+  if (!transcriptSucceeded) {
     evaluationStatus = "error";
-    errors.push(errorText(pronunciationResult.reason));
+    errors.push(`Transcript: ${errorText(transcriptResult.reason)}`);
+  } else if (!recognized) {
+    finalScore = 0;
+  } else if (!ipaSucceeded) {
+    evaluationStatus = "error";
+    errors.push(`IPA: ${errorText(ipaResult.reason)}`);
+  } else if (comparisonError) {
+    evaluationStatus = "error";
+    errors.push(`Luna comparison: ${errorText(comparisonError)}`);
+  } else if (comparison) {
+    phonemeScore = comparison.match ? 1 : 0;
+    finalScore = comparison.match ? 1 : 0.75;
   }
 
   if (!uploadSucceeded) {
     errors.push(`Audio-Upload: ${errorText(uploadResult.reason)}`);
   }
 
-  const usedModel = pronunciation?.model || PRONUNCIATION_MODEL;
   const isRestrictedMode = mode === "word_check" || mode === "test";
+  const modelNames = [
+    transcript?.model,
+    ipaResultValue?.model,
+    comparison?.model
+  ].filter(Boolean);
+  const modelName = modelNames.length
+    ? [...new Set(modelNames)].join(" + ")
+    : PRONUNCIATION_MODEL;
 
   const attemptRow = {
     client_attempt_id: attemptId,
@@ -1563,115 +1707,108 @@ async function evaluateRecording({
     recording_end_reason: endReason,
     used_translation: isRestrictedMode ? false : usedTranslationForCurrentItem,
     used_tts_audio: isRestrictedMode ? false : usedAudioForCurrentItem,
-    stt_transcript: pronunciation?.heardText || null,
-    target_word_recognized: recognized,
-    phoneme_transcription: pronunciation?.ipa || null,
+    stt_transcript: transcript?.heardText || null,
+    target_word_recognized: transcriptSucceeded ? recognized : null,
+    phoneme_transcription: ipaResultValue?.ipa || null,
     phoneme_score: phonemeScore,
     final_score: finalScore,
     audio_path: uploadSucceeded ? audioPath : null,
     evaluation_status: evaluationStatus,
     evaluation_error: errors.length ? errors.join("\n") : null,
-    model_name: usedModel,
+    model_name: modelName,
     model_version:
-      `${usedModel} transcript+IPA+pronunciation` +
-      (pronunciation?.fallbackFrom ? ` (fallback from ${pronunciation.fallbackFrom})` : "") +
-      "; reasoning_effort=low; max_tokens=1024; full-audio-wav=v1"
+      "audio-only transcript + audio-only IPA; " +
+      "Luna text comparison; full-audio-wav=v1"
   };
 
-  const shouldFetchFeedback =
-    pronunciationSucceeded &&
-    finalScore !== null &&
-    finalScore < 1 &&
-    Boolean(pronunciation?.ipa || pronunciation?.heardText) &&
-    !(mode === "test" && !uploadSucceeded);
-
-  if (shouldFetchFeedback) {
-    showAnalysisLoading("Manomana ny torohevitra fanatsarana …");
-  }
-
-  const attemptInsertPromise = supabaseClient
+  const { data: attemptData, error: attemptInsertError } = await supabaseClient
     .from("learn_attempts")
     .insert(attemptRow)
     .select("id")
     .single();
-
-  const feedbackPromise = shouldFetchFeedback
-    ? callPronunciationFeedback({
-        apiKey: currentApiKey,
-        item,
-        pronunciation
-      }).then(
-        value => ({ ok: true, value }),
-        error => ({ ok: false, error })
-      )
-    : Promise.resolve(null);
-
-  const [{ data: attemptData, error: attemptInsertError }, feedbackOutcome] =
-    await Promise.all([attemptInsertPromise, feedbackPromise]);
 
   if (attemptInsertError) {
     console.error("Could not save attempt:", attemptInsertError);
     errors.push(`Datenbank: ${attemptInsertError.message}`);
   }
 
-  await logApiUsage({
-    requestId: pronunciation?.requestId || null,
-    attemptId: attemptData?.id || null,
-    itemId: item.id,
-    operation: "phoneme_analysis",
-    model: usedModel,
-    status: pronunciation ? "success" : "error",
-    cost: pronunciation?.cost ?? null,
-    usage: pronunciation?.usage ?? null,
-    audioDurationMs: wavDurationMs
-  });
-
-  let feedbackText = null;
-  if (feedbackOutcome) {
-    if (feedbackOutcome.ok) {
-      feedbackText = feedbackOutcome.value.text;
-    } else {
-      console.warn("Pronunciation feedback failed:", feedbackOutcome.error);
-    }
-
-    await logApiUsage({
-      requestId: feedbackOutcome.ok ? feedbackOutcome.value.requestId : null,
+  const usageLogs = [
+    logApiUsage({
+      requestId: transcript?.requestId || null,
       attemptId: attemptData?.id || null,
       itemId: item.id,
-      operation: "pronunciation_feedback",
-      model: FEEDBACK_MODEL,
-      status: feedbackOutcome.ok ? "success" : "error",
-      cost: feedbackOutcome.ok ? feedbackOutcome.value.cost : null,
-      usage: feedbackOutcome.ok ? feedbackOutcome.value.usage : null,
-      audioDurationMs: null
-    });
+      operation: "audio_transcription",
+      model: transcript?.model || PRONUNCIATION_MODEL,
+      status: transcriptSucceeded ? "success" : "error",
+      cost: transcript?.cost ?? null,
+      usage: transcript?.usage ?? null,
+      audioDurationMs: wavDurationMs
+    }),
+    logApiUsage({
+      requestId: ipaResultValue?.requestId || null,
+      attemptId: attemptData?.id || null,
+      itemId: item.id,
+      operation: "audio_ipa_reconstruction",
+      model: ipaResultValue?.model || PRONUNCIATION_MODEL,
+      status: ipaSucceeded ? "success" : "error",
+      cost: ipaResultValue?.cost ?? null,
+      usage: ipaResultValue?.usage ?? null,
+      audioDurationMs: wavDurationMs
+    })
+  ];
 
-    if (feedbackText) {
-      await logEvent("pronunciation_feedback_shown", item, {
-        mode,
-        attemptId: attemptData?.id || null,
-        model: FEEDBACK_MODEL,
-        feedback: feedbackText,
-        ...(testRunId ? { testRunId } : {})
-      });
-    }
+  if (comparison || comparisonError) {
+    usageLogs.push(logApiUsage({
+      requestId: comparison?.requestId || null,
+      attemptId: attemptData?.id || null,
+      itemId: item.id,
+      operation: "pronunciation_comparison",
+      model: FEEDBACK_MODEL,
+      status: comparison ? "success" : "error",
+      cost: comparison?.cost ?? null,
+      usage: comparison?.usage ?? null,
+      audioDurationMs: null
+    }));
   }
+
+  await Promise.all(usageLogs);
+
+  const feedbackText = comparison?.feedback || null;
+  if (feedbackText) {
+    await logEvent("pronunciation_feedback_shown", item, {
+      mode,
+      attemptId: attemptData?.id || null,
+      model: FEEDBACK_MODEL,
+      feedback: feedbackText,
+      ...(testRunId ? { testRunId } : {})
+    });
+  }
+
+  const pronunciation = transcriptSucceeded || ipaSucceeded
+    ? {
+        heardText,
+        ipa,
+        match: comparison?.match ?? false,
+        model: modelName
+      }
+    : null;
 
   if (mode === "test") {
     const wordAriary = finalScore !== null && testRunState?.active
       ? getWordEarnedAriary(testRunState.queue.length, finalScore)
       : null;
 
+    const needsComparison = recognized;
     const hasTechnicalError =
       Boolean(attemptInsertError) ||
-      !pronunciationSucceeded ||
-      !uploadSucceeded ||
+      !transcriptSucceeded ||
+      (needsComparison && (!ipaSucceeded || !comparison)) ||
       evaluationStatus !== "complete" ||
       finalScore === null;
 
     showEvaluation({
       pronunciation,
-      recognized,
+      recognized: transcriptSucceeded ? recognized : null,
       finalScore,
       wordAriary,
       hasError: hasTechnicalError,
@@ -1684,13 +1821,13 @@ async function evaluateRecording({
     setBusy(false);
 
     if (hasTechnicalError) {
-      const msg = "Nisy olana ara-teknika. Najanona ny fitsapana.";
-      await abandonLessonTest(msg);
-      const errNote = document.createElement("div");
-      errNote.className = "evaluation-line";
-      errNote.style.color = "#a12626";
-      errNote.textContent = msg;
-      $("analysis-modal-result").appendChild(errNote);
+      const message = "Nisy olana ara-teknika. Najanona ny fitsapana.";
+      await abandonLessonTest(message);
+      const errorNote = document.createElement("div");
+      errorNote.className = "evaluation-line";
+      errorNote.style.color = "#a12626";
+      errorNote.textContent = message;
+      $("analysis-modal-result").appendChild(errorNote);
       return;
     }
 
@@ -1700,14 +1837,20 @@ async function evaluateRecording({
 
   wordCheckArmed = false;
   await loadLearnerProgress();
+
   showEvaluation({
     pronunciation,
-    recognized,
+    recognized: transcriptSucceeded ? recognized : null,
     finalScore,
-    hasError: errors.length > 0,
+    hasError:
+      Boolean(attemptInsertError) ||
+      !transcriptSucceeded ||
+      (recognized && (!ipaSucceeded || !comparison)) ||
+      errors.some(message => message.startsWith("Audio-Upload:")),
     mode,
     feedbackText
   });
+
   resetRecordingUi();
   setBusy(false);
   updateWordCheckButton();
@@ -1725,17 +1868,19 @@ async function convertBlobToWav(blob) {
     const outputLength = Math.max(1, Math.ceil(input.length / ratio));
     const mono = new Float32Array(outputLength);
 
-    for (let ch = 0; ch < input.numberOfChannels; ch++) {
-      const source = input.getChannelData(ch);
+    for (let channel = 0; channel < input.numberOfChannels; channel++) {
+      const source = input.getChannelData(channel);
       for (let i = 0; i < outputLength; i++) {
-        const pos = i * ratio;
-        const left = Math.min(Math.floor(pos), source.length - 1);
+        const position = i * ratio;
+        const left = Math.min(Math.floor(position), source.length - 1);
         const right = Math.min(left + 1, source.length - 1);
-        const frac = pos - left;
-        mono[i] += (source[left] * (1 - frac) + source[right] * frac) /
-          input.numberOfChannels;
+        const fraction = position - left;
+        mono[i] += (
+          source[left] * (1 - fraction) + source[right] * fraction
+        ) / input.numberOfChannels;
       }
     }
+
     return encodeWav(mono, outputRate);
   } finally {
     await context.close();
@@ -1805,21 +1950,22 @@ async function getNextAttemptNumber(itemId, mode) {
   return (count || 0) + 1;
 }
 
-async function requestPronunciationModel({ apiKey, item, base64Audio, model }) {
-  const prompt =
-    "Analysiere das deutsche Audio. " +
-    "Schritt 1: Transkribiere nur tatsächlich hörbare deutsche Wörter " +
-    "und bestimme die gehörte Lautfolge in breiter IPA-Notation. " +
-    "Verwende den Referenztext für diese beiden Felder nicht. " +
-    "Wenn keine verständliche Sprache zu hören ist, gib für heard_text " +
-    "und ipa leere Strings zurück. " +
-    "Schritt 2: Vergleiche die gehörte Aussprache mit einer akzeptablen " +
-    "Standardaussprache des Referenztexts. Akzeptiere normale " +
-    "Akzentvariation, aber nicht deutlich falsche, ausgelassene oder " +
-    "hinzugefügte Laute. " +
-    "Antworte ausschließlich als JSON mit den Feldern heard_text, ipa " +
-    "und pronunciation_match. Keine Erklärung und kein Markdown. " +
-    `Referenztext: ${item.target_de}`;
+async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
+  const isTranscriptTask = task === "transcription";
+
+  const prompt = isTranscriptTask
+    ? "Höre das Audio an und transkribiere ausschließlich die tatsächlich " +
+      "gesprochenen deutschen Wörter. Verwende keinen Kontext und rate " +
+      "nicht anhand eines möglichen Zielworts. Wenn keine verständliche " +
+      "Sprache zu hören ist, gib einen leeren String zurück. Antworte " +
+      "ausschließlich als JSON mit dem Feld heard_text, ohne Erklärung " +
+      "und ohne Markdown."
+    : "Höre das Audio an und rekonstruiere ausschließlich die tatsächlich " +
+      "gehörte Lautfolge in breiter IPA-Notation. Verwende keinen Kontext, " +
+      "kein Zielwort und keine Vermutung darüber, was gemeint sein könnte. " +
+      "Wenn keine verständliche Sprache zu hören ist, gib einen leeren " +
+      "String zurück. Antworte ausschließlich als JSON mit dem Feld ipa, " +
+      "ohne Erklärung und ohne Markdown.";
 
   const response = await fetch(PRONUNCIATION_ENDPOINT, {
     method: "POST",
@@ -1838,7 +1984,10 @@ async function requestPronunciationModel({ apiKey, item, base64Audio, model }) {
           role: "user",
           content: [
             { type: "text", text: prompt },
-            { type: "input_audio", input_audio: { data: base64Audio, format: "wav" } }
+            {
+              type: "input_audio",
+              input_audio: { data: base64Audio, format: "wav" }
+            }
           ]
         }
       ]
@@ -1861,12 +2010,12 @@ async function requestPronunciationModel({ apiKey, item, base64Audio, model }) {
   let content = data.choices?.[0]?.message?.content;
   if (Array.isArray(content)) {
     content = content
-      .filter(p => typeof p?.text === "string")
-      .map(p => p.text)
+      .filter(part => typeof part?.text === "string")
+      .map(part => part.text)
       .join("");
   }
-  content = String(content || "").trim();
 
+  content = String(content || "").trim();
   const jsonMatch = content.match(/\{[\s\S]*\}/);
   if (!jsonMatch) {
     throw new Error(`Kein JSON in Antwort von ${model}: ${content.slice(0, 500)}`);
@@ -1879,14 +2028,9 @@ async function requestPronunciationModel({ apiKey, item, base64Audio, model }) {
     throw new Error(`Ungültiges JSON von ${model}: ${jsonMatch[0].slice(0, 500)}`);
   }
 
-  if (typeof result.heard_text !== "string") {
-    throw new Error(`${model}: Textfeld 'heard_text' fehlt.`);
-  }
-  if (typeof result.ipa !== "string") {
-    throw new Error(`${model}: Textfeld 'ipa' fehlt.`);
-  }
-  if (typeof result.pronunciation_match !== "boolean") {
-    throw new Error(`${model}: Boolesches Feld 'pronunciation_match' fehlt.`);
+  const field = isTranscriptTask ? "heard_text" : "ipa";
+  if (typeof result[field] !== "string") {
+    throw new Error(`${model}: Textfeld '${field}' fehlt.`);
   }
 
   let cost = costFromHeaders(response.headers);
@@ -1894,66 +2038,68 @@ async function requestPronunciationModel({ apiKey, item, base64Audio, model }) {
   if (cost === null) cost = await lookupNanoCost(apiKey, requestId);
 
   return {
+    task,
     model,
-    heardText: result.heard_text.trim(),
-    ipa: result.ipa.trim(),
-    match: result.pronunciation_match,
+    [isTranscriptTask ? "heardText" : "ipa"]: result[field].trim(),
     requestId,
     cost,
     usage: data.usage || null
   };
 }
 
-async function callPronunciationModel({ apiKey, item, wavBlob }) {
+async function callAudioOnlyTask({ apiKey, wavBlob, task }) {
   const base64Audio = await blobToBase64(wavBlob);
 
   try {
-    return await requestPronunciationModel({
-      apiKey, item, base64Audio, model: PRONUNCIATION_MODEL
+    return await requestAudioOnlyTask({
+      apiKey,
+      base64Audio,
+      model: PRONUNCIATION_MODEL,
+      task
     });
   } catch (primaryError) {
     console.warn(
-      `Primary model ${PRONUNCIATION_MODEL} failed, falling back to ` +
+      `${PRONUNCIATION_MODEL} failed for ${task}; falling back to ` +
       `${PRONUNCIATION_FALLBACK_MODEL}:`,
       primaryError
     );
 
     try {
-      const fallbackResult = await requestPronunciationModel({
-        apiKey, item, base64Audio, model: PRONUNCIATION_FALLBACK_MODEL
+      const fallbackResult = await requestAudioOnlyTask({
+        apiKey,
+        base64Audio,
+        model: PRONUNCIATION_FALLBACK_MODEL,
+        task
       });
+
       return {
         ...fallbackResult,
         fallbackFrom: PRONUNCIATION_MODEL
       };
     } catch (fallbackError) {
       throw new Error(
-        `Hydrogen: ${errorText(primaryError)} | Argon: ${errorText(fallbackError)}`
+        `${PRONUNCIATION_MODEL}: ${errorText(primaryError)} | ` +
+        `${PRONUNCIATION_FALLBACK_MODEL}: ${errorText(fallbackError)}`
       );
     }
   }
 }
 
-async function callPronunciationFeedback({ apiKey, item, pronunciation }) {
+async function comparePronunciationWithLuna({ apiKey, target, ipa }) {
   const prompt =
-    "Ein Muttersprachler in Malagasy lernt mit einer App Deutsch. " +
-    "Die App hat ein automatisches Bewertungssystem für die Aussprache. " +
-    `Der Lerner hat versucht, das deutsche Wort bzw. den Satz "${item.target_de}" auszusprechen. ` +
-    `Die App hat die Lautfolge "${pronunciation.ipa || "(nicht erkannt)"}" ` +
-    (pronunciation.heardText
-      ? `(erkanntes Wort: "${pronunciation.heardText}") `
-      : "") +
-    "erkannt und als nicht richtig bewertet. " +
-    "Wir möchten dem Lerner eine kurze Nachricht anzeigen, welche Art von Fehler er gemacht hat " +
-    "und wie er sich verbessern kann. " +
-    "Generiere einen kurzen Hinweistext (maximal 2 bis 3 kurze Sätze) auf Malagasy, " +
-    "in dem du beschreibst, wo die Aussprache von der korrekten Aussprache abgewichen ist " +
-    "und wie sie verbessert werden kann. " +
-    "Bedenke dabei, dass der Lerner nur Malagasy kann und nicht mit dem Lautfolgealphabet (IPA) vertraut ist; " +
-    "verwende daher keine IPA-Zeichen in deiner Antwort. " +
-    "Falls der Lerner etwas ganz anderes (z. B. ein ganz anderes Wort) gesprochen hat, " +
-    "genügt ein kurzer Hinweis auf Malagasy, dass nicht das richtige Wort gesprochen wurde. " +
-    "Antworte ausschließlich mit dem fertigen Hinweistext auf Malagasy, ohne Einleitung und ohne Markdown.";
+    "Prüfe, ob die angegebene IPA-Lautfolge eine akzeptable Aussprache " +
+    "des deutschen Zielworts oder Zielsatzes darstellt. Du erhältst kein " +
+    "Audio. Bewerte nur die Lautfolge, nicht die vermutete Absicht des " +
+    "Lerners. Akzeptiere normale Akzentvariation, aber nicht deutlich " +
+    "falsche, ausgelassene oder hinzugefügte Laute. " +
+    `Zielwort oder Zielsatz: ${JSON.stringify(target)}. ` +
+    `Unabhängig rekonstruierte Lautfolge (IPA): ${JSON.stringify(ipa)}. ` +
+    "Antworte ausschließlich als JSON mit dem booleschen Feld " +
+    "'pronunciation_match' und dem Textfeld 'feedback'. " +
+    "Wenn die Aussprache passt, setze feedback auf einen leeren String. " +
+    "Wenn sie nicht passt, gib in feedback einen kurzen, konkreten " +
+    "Verbesserungshinweis auf Malagasy. Verwende im Hinweis keine " +
+    "IPA-Zeichen. Kein Markdown und keine zusätzliche Erklärung.";
 
   const response = await fetch(PRONUNCIATION_ENDPOINT, {
     method: "POST",
@@ -1966,9 +2112,7 @@ async function callPronunciationFeedback({ apiKey, item, pronunciation }) {
       model: FEEDBACK_MODEL,
       stream: false,
       max_tokens: 1024,
-      messages: [
-        { role: "user", content: prompt }
-      ]
+      messages: [{ role: "user", content: prompt }]
     })
   });
 
@@ -1982,7 +2126,9 @@ async function callPronunciationFeedback({ apiKey, item, pronunciation }) {
   try {
     data = JSON.parse(bodyText);
   } catch {
-    throw new Error(`Antwort von ${FEEDBACK_MODEL} war kein JSON: ${bodyText.slice(0, 500)}`);
+    throw new Error(
+      `Antwort von ${FEEDBACK_MODEL} war kein JSON: ${bodyText.slice(0, 500)}`
+    );
   }
 
   let content = data.choices?.[0]?.message?.content;
@@ -1992,10 +2138,26 @@ async function callPronunciationFeedback({ apiKey, item, pronunciation }) {
       .map(part => part.text)
       .join("");
   }
-  content = String(content || "").trim();
 
-  if (!content) {
-    throw new Error(`Leere Antwort von ${FEEDBACK_MODEL}.`);
+  content = String(content || "").trim();
+  const jsonMatch = content.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    throw new Error(`Kein JSON in Antwort von ${FEEDBACK_MODEL}: ${content.slice(0, 500)}`);
+  }
+
+  let result;
+  try {
+    result = JSON.parse(jsonMatch[0]);
+  } catch {
+    throw new Error(
+      `Ungültiges JSON von ${FEEDBACK_MODEL}: ${jsonMatch[0].slice(0, 500)}`
+    );
+  }
+
+  if (typeof result.pronunciation_match !== "boolean") {
+    throw new Error(
+      `${FEEDBACK_MODEL}: Boolesches Feld 'pronunciation_match' fehlt.`
+    );
   }
 
   let cost = costFromHeaders(response.headers);
@@ -2004,7 +2166,8 @@ async function callPronunciationFeedback({ apiKey, item, pronunciation }) {
 
   return {
     model: FEEDBACK_MODEL,
-    text: content,
+    match: result.pronunciation_match,
+    feedback: typeof result.feedback === "string" ? result.feedback.trim() : "",
     requestId,
     cost,
     usage: data.usage || null
@@ -2044,11 +2207,11 @@ function buildEvaluationNodes({
       `Feo re: "${pronunciation.heardText || "(tsy misy)"}" — ` +
       (recognized ? "Voaray tsara ny teny" : "Tsy voaray tsara ny teny")
     );
-    addLine(
-      "Fanononana: " +
-      (pronunciation.match ? "Ekena" : "Mbola mila fanatsarana")
-    );
-    if (pronunciation.ipa) {
+    if (recognized !== false && pronunciation.ipa) {
+      addLine(
+        "Fanononana: " +
+        (pronunciation.match ? "Ekena" : "Mbola mila fanatsarana")
+      );
       addLine(`Feo heno (IPA): ${pronunciation.ipa}`);
     }
   } else if (!hasError) {
@@ -2068,11 +2231,12 @@ function buildEvaluationNodes({
   }
 
   if (mode === "test" && finalScore !== null) {
-    if (wordAriary !== null && wordAriary > 0) {
-      addLine(`Ity teny ity: +${formatAriary(wordAriary)}`, "ariary-earned-line");
-    } else {
-      addLine("Ity teny ity: +0 Ariary");
-    }
+    addLine(
+      wordAriary !== null && wordAriary > 0
+        ? `Ity teny ity: +${formatAriary(wordAriary)}`
+        : "Ity teny ity: +0 Ariary",
+      wordAriary > 0 ? "ariary-earned-line" : "evaluation-line"
+    );
   }
 
   if (feedbackText) {
@@ -2194,7 +2358,8 @@ $("login-form").addEventListener("submit", async event => {
   try {
     parsed = parseLoginString($("access-code").value);
   } catch (error) {
-    $("login-message").textContent = error.message || "Diso ny kaody fidirana.";
+    $("login-message").textContent =
+      error.message || "Diso ny kaody fidirana.";
     return;
   }
 
@@ -2253,19 +2418,25 @@ $("test-abandon-button").addEventListener("click", async () => {
     "fa mijanona kosa ny vokatra manankery teo aloha."
   );
   if (confirmed) {
-    await abandonLessonTest("Najanona ny fitsapana. Foana ny vola vonjimaika.");
+    await abandonLessonTest(
+      "Najanona ny fitsapana. Foana ny vola vonjimaika."
+    );
   }
 });
 
 $("repeat-button").addEventListener("click", async () => {
   const item = currentItem();
-  if (!item || isBusy || mediaRecorder || wordCheckArmed || testRunState?.active) return;
+  if (!item || isBusy || mediaRecorder || wordCheckArmed || testRunState?.active) {
+    return;
+  }
   await logEvent("item_repeated", item, { index: currentIndex });
   renderItem();
 });
 
 $("skip-button").addEventListener("click", async () => {
-  if (!items.length || isBusy || mediaRecorder || wordCheckArmed || testRunState?.active) return;
+  if (!items.length || isBusy || mediaRecorder || wordCheckArmed || testRunState?.active) {
+    return;
+  }
   const item = currentItem();
   if (item) await logEvent("item_skipped", item, { index: currentIndex });
   currentIndex = (currentIndex + 1) % items.length;
