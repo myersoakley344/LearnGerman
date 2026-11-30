@@ -290,7 +290,10 @@ async function logApiUsage({
     output_tokens: readTokenCount(usage, ["completion_tokens", "output_tokens"]),
     estimated_cost: cost,
     currency: "USD",
-    audio_duration_ms: audioDurationMs,
+    audio_duration_ms:
+      Number.isFinite(Number(audioDurationMs))
+        ? Math.round(Number(audioDurationMs))
+        : null,
     provider_request_id: requestId || null,
     pricing_version: "NanoGPT API response or usage lookup",
     completed_at: new Date().toISOString()
