@@ -5,8 +5,8 @@ const SUPABASE_KEY = "sb_publishable_D0adyb95if5W2IH5WA9JOQ_ENePqpoh";
 
 const NANO_API_BASE = "https://api.nano-gpt.com/api/v1";
 const PRONUNCIATION_ENDPOINT = `${NANO_API_BASE}/chat/completions`;
-const PRONUNCIATION_MODEL = "google/gemini-4-argon";
-const PRONUNCIATION_FALLBACK_MODEL = "google/gemini-4-hydrogen";
+const PRONUNCIATION_MODEL = "google/gemini-4-hydrogen";
+const PRONUNCIATION_FALLBACK_MODEL = "google/gemini-4-argon";
 const FEEDBACK_MODEL = "openai/gpt-6-luna";
 
 const RECORDING_BUCKET = "learn-recordings";
@@ -17,15 +17,10 @@ const WORD_CHECK_LIMIT_MS = 2_000;
 const TEST_RECORDING_LIMIT_MS = 4_000;
 const RECORDING_CHUNK_MS = 100;
 const RECORDING_CHUNK_GRACE_MS = 250;
-const RECORDING_AUDIO_BITRATE = 24_000;
 const MAX_TEST_STARTS = 5;
 const LESSON_TARGET_ARIARY = 2500;
 
 const AUDIO_SAMPLE_RATE = 16000;
-const SILENCE_WINDOW_MS = 20;
-const SILENCE_PADDING_MS = 120;
-const ABSOLUTE_SPEECH_THRESHOLD = 0.004;
-const RELATIVE_SPEECH_THRESHOLD = 0.08;
 
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -864,12 +859,7 @@ async function requestAudioStream() {
 
 function configureRecorder(stream, mode, item) {
   const mimeType = chooseRecorderMimeType();
-  const recorderOptions = {
-    audioBitsPerSecond: RECORDING_AUDIO_BITRATE
-  };
-  if (mimeType) recorderOptions.mimeType = mimeType;
-
-  const recorder = new MediaRecorder(stream, recorderOptions);
+  const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
 
   mediaRecorder = recorder;
   recordingStream = stream;
@@ -1476,13 +1466,11 @@ async function evaluateRecording({
 
   const attemptId = crypto.randomUUID();
   let wavForAnalysis;
-  let trimmedAudio;
 
   try {
     wavForAnalysis = await convertBlobToWav(sourceBlob);
-    trimmedAudio = await trimSilenceFromWav(wavForAnalysis);
   } catch (error) {
-    console.error("Audio conversion/trim failed:", error);
+    console.error("Audio conversion failed:", error);
     wordCheckArmed = false;
     resetRecordingUi();
     setBusy(false);
@@ -1520,51 +1508,16 @@ async function evaluateRecording({
   const extension = getRecordingFileExtension(sourceBlob);
   const audioPath =
     `${currentUser.id}/${item.lesson_id}/${item.id}/${attemptId}.${extension}`;
-
-  if (!trimmedAudio.hasSpeech) {
-    const saveResult = await saveNoSpeechAttempt({
-      item, mode, testRunId, attemptId, attemptNumber, sourceBlob,
-      audioPath, startedAt, promptTime, durationMs, timeLimitMs, endReason
-    });
-
-    wordCheckArmed = false;
-    resetRecordingUi();
-    setBusy(false);
-    updateWordCheckButton();
-
-    if (mode === "test") {
-      if (!saveResult.ok) {
-        const msg = "Tsy voatahiry ny valinteny. Najanona ny fitsapana.";
-        await abandonLessonTest(msg);
-        showAnalysisNotice("Najanona ny fitsapana", msg, true);
-        return;
-      }
-
-      showEvaluation({
-        pronunciation: null,
-        recognized: false,
-        finalScore: 0,
-        wordAriary: 0,
-        hasError: false,
-        mode
-      });
-      await advanceLessonTest(0, testRunId, 0);
-      return;
-    }
-
-    showAnalysisNotice(
-      "Tsy nisy feo re",
-      "Mitenena mafimafy kokoa azafady dia andramo indray.",
-      true
-    );
-    return;
-  }
+  const wavDurationMs = Math.max(
+    0,
+    (wavForAnalysis.size - 44) / (AUDIO_SAMPLE_RATE * 2) * 1000
+  );
 
   showAnalysisLoading("Eo am-panombanana ny valinteny … Mety haharitra segondra vitsy izany.");
 
   const [uploadResult, pronunciationResult] = await Promise.allSettled([
     uploadRecording(audioPath, sourceBlob),
-    callPronunciationModel({ apiKey: currentApiKey, item, wavBlob: trimmedAudio.blob })
+    callPronunciationModel({ apiKey: currentApiKey, item, wavBlob: wavForAnalysis })
   ]);
 
   const uploadSucceeded = uploadResult.status === "fulfilled";
@@ -1622,7 +1575,7 @@ async function evaluateRecording({
     model_version:
       `${usedModel} transcript+IPA+pronunciation` +
       (pronunciation?.fallbackFrom ? ` (fallback from ${pronunciation.fallbackFrom})` : "") +
-      "; reasoning_effort=low; max_tokens=1024; edge-trim=v1"
+      "; reasoning_effort=low; max_tokens=1024; full-audio-wav=v1"
   };
 
   const shouldFetchFeedback =
@@ -1670,7 +1623,7 @@ async function evaluateRecording({
     status: pronunciation ? "success" : "error",
     cost: pronunciation?.cost ?? null,
     usage: pronunciation?.usage ?? null,
-    audioDurationMs: trimmedAudio.trimmedDurationMs
+    audioDurationMs: wavDurationMs
   });
 
   let feedbackText = null;
@@ -1760,48 +1713,6 @@ async function evaluateRecording({
   updateWordCheckButton();
 }
 
-async function saveNoSpeechAttempt({
-  item, mode, testRunId, attemptId, attemptNumber, sourceBlob,
-  audioPath, startedAt, promptTime, durationMs, timeLimitMs, endReason
-}) {
-  let uploadError = null;
-  try {
-    await uploadRecording(audioPath, sourceBlob);
-  } catch (error) {
-    uploadError = error;
-  }
-
-  const isTest = mode === "test";
-  const isRestrictedMode = mode === "word_check" || isTest;
-
-  const { error: insertError } = await supabaseClient.from("learn_attempts").insert({
-    client_attempt_id: attemptId,
-    user_id: currentUser.id,
-    item_id: item.id,
-    test_run_id: isTest ? testRunId : null,
-    mode,
-    attempt_number: attemptNumber,
-    client_started_at: startedAt ? new Date(startedAt).toISOString() : null,
-    prompt_finished_at: promptTime ? new Date(promptTime).toISOString() : null,
-    response_duration_ms: durationMs,
-    time_limit_ms: timeLimitMs,
-    recording_end_reason: endReason,
-    used_translation: isRestrictedMode ? false : usedTranslationForCurrentItem,
-    used_tts_audio: isRestrictedMode ? false : usedAudioForCurrentItem,
-    target_word_recognized: isTest ? false : null,
-    final_score: isTest ? 0 : null,
-    audio_path: uploadError ? null : audioPath,
-    evaluation_status: isTest ? "complete" : "error",
-    evaluation_error: isTest ? null : "No speech detected after edge silence trimming.",
-    model_version: "edge-trim-v1"
-  });
-
-  if (insertError) console.error("Could not save no-speech attempt:", insertError);
-  if (uploadError) console.error("Could not upload no-speech attempt:", uploadError);
-
-  return { ok: !insertError && (!isTest || !uploadError), insertError, uploadError };
-}
-
 async function convertBlobToWav(blob) {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
   if (!AudioContextClass) throw new Error("Tsy misy Web Audio API.");
@@ -1821,63 +1732,11 @@ async function convertBlobToWav(blob) {
         const left = Math.min(Math.floor(pos), source.length - 1);
         const right = Math.min(left + 1, source.length - 1);
         const frac = pos - left;
-        mono[i] += (source[left] * (1 - frac) + source[right] * frac) / input.numberOfChannels;
+        mono[i] += (source[left] * (1 - frac) + source[right] * frac) /
+          input.numberOfChannels;
       }
     }
     return encodeWav(mono, outputRate);
-  } finally {
-    await context.close();
-  }
-}
-
-async function trimSilenceFromWav(wavBlob) {
-  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-  if (!AudioContextClass) throw new Error("Tsy misy Web Audio API.");
-
-  const context = new AudioContextClass();
-  try {
-    const decoded = await context.decodeAudioData(await wavBlob.arrayBuffer());
-    const sampleRate = decoded.sampleRate;
-    const samples = decoded.getChannelData(0);
-    const windowSize = Math.max(1, Math.round(sampleRate * SILENCE_WINDOW_MS / 1000));
-    const windows = [];
-
-    for (let start = 0; start < samples.length; start += windowSize) {
-      const end = Math.min(start + windowSize, samples.length);
-      let sumSquares = 0;
-      for (let i = start; i < end; i++) sumSquares += samples[i] * samples[i];
-      windows.push({ start, end, rms: Math.sqrt(sumSquares / Math.max(1, end - start)) });
-    }
-
-    const peakRms = windows.reduce((peak, w) => Math.max(peak, w.rms), 0);
-    const threshold = Math.max(ABSOLUTE_SPEECH_THRESHOLD, peakRms * RELATIVE_SPEECH_THRESHOLD);
-    const activeWindows = windows.filter(w => w.rms >= threshold);
-    const originalDurationMs = decoded.length / sampleRate * 1000;
-
-    if (peakRms < ABSOLUTE_SPEECH_THRESHOLD || activeWindows.length < 2) {
-      return { blob: wavBlob, hasSpeech: false, originalDurationMs, trimmedDurationMs: originalDurationMs };
-    }
-
-    const paddingSamples = Math.round(sampleRate * SILENCE_PADDING_MS / 1000);
-    const startSample = Math.max(0, activeWindows[0].start - paddingSamples);
-    const endSample = Math.min(
-      decoded.length,
-      activeWindows[activeWindows.length - 1].end + paddingSamples
-    );
-    const frameCount = endSample - startSample;
-
-    if (frameCount <= 0) {
-      return { blob: wavBlob, hasSpeech: false, originalDurationMs, trimmedDurationMs: originalDurationMs };
-    }
-
-    const monoOutput = new Float32Array(frameCount);
-    monoOutput.set(decoded.getChannelData(0).slice(startSample, endSample));
-    return {
-      blob: encodeWav(monoOutput, sampleRate),
-      hasSpeech: true,
-      originalDurationMs,
-      trimmedDurationMs: frameCount / sampleRate * 1000
-    };
   } finally {
     await context.close();
   }
@@ -1906,14 +1765,20 @@ function encodeWav(samples, sampleRate) {
   let offset = 44;
   for (const sample of samples) {
     const clipped = Math.max(-1, Math.min(1, sample));
-    view.setInt16(offset, clipped < 0 ? clipped * 0x8000 : clipped * 0x7fff, true);
+    view.setInt16(
+      offset,
+      clipped < 0 ? clipped * 0x8000 : clipped * 0x7fff,
+      true
+    );
     offset += 2;
   }
   return new Blob([buffer], { type: "audio/wav" });
 }
 
 function writeAscii(view, offset, text) {
-  for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+  for (let i = 0; i < text.length; i++) {
+    view.setUint8(offset + i, text.charCodeAt(i));
+  }
 }
 
 async function uploadRecording(path, blob) {
@@ -1995,7 +1860,10 @@ async function requestPronunciationModel({ apiKey, item, base64Audio, model }) {
 
   let content = data.choices?.[0]?.message?.content;
   if (Array.isArray(content)) {
-    content = content.filter(p => typeof p?.text === "string").map(p => p.text).join("");
+    content = content
+      .filter(p => typeof p?.text === "string")
+      .map(p => p.text)
+      .join("");
   }
   content = String(content || "").trim();
 
@@ -2045,7 +1913,8 @@ async function callPronunciationModel({ apiKey, item, wavBlob }) {
     });
   } catch (primaryError) {
     console.warn(
-      `Primary model ${PRONUNCIATION_MODEL} failed, falling back to ${PRONUNCIATION_FALLBACK_MODEL}:`,
+      `Primary model ${PRONUNCIATION_MODEL} failed, falling back to ` +
+      `${PRONUNCIATION_FALLBACK_MODEL}:`,
       primaryError
     );
 
@@ -2059,7 +1928,7 @@ async function callPronunciationModel({ apiKey, item, wavBlob }) {
       };
     } catch (fallbackError) {
       throw new Error(
-        `Carbon: ${errorText(primaryError)} | Hydrogen: ${errorText(fallbackError)}`
+        `Hydrogen: ${errorText(primaryError)} | Argon: ${errorText(fallbackError)}`
       );
     }
   }
