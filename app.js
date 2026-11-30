@@ -1,4 +1,3 @@
-<script src="app.js?v=20261130-2"></script>
 "use strict";
 
 const SUPABASE_URL = "https://coaiznrxtpdqatvfbsyi.supabase.co";
