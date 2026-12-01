@@ -746,17 +746,43 @@
         )
       ]);
 
-      const activeMinuteBuckets = new Set();
+const timestamps = [...eventTimestamps, ...attemptTimestamps]
+  .map(timestamp => new Date(timestamp).getTime())
+  .filter(Number.isFinite)
+  .sort((a, b) => a - b);
 
-      for (const timestamp of [...eventTimestamps, ...attemptTimestamps]) {
-        const milliseconds = new Date(timestamp).getTime();
+const MAX_IDLE_MS = 3 * 60_000;
+let activeMinutes = 0;
 
-        if (Number.isFinite(milliseconds)) {
-          activeMinuteBuckets.add(Math.floor(milliseconds / 60_000));
-        }
-      }
+if (timestamps.length > 0) {
+  let sessionStart = timestamps[0];
+  let sessionLast = timestamps[0];
 
-      const activeMinutes = activeMinuteBuckets.size;
+  for (let i = 1; i < timestamps.length; i++) {
+    const timestamp = timestamps[i];
+    const gap = timestamp - sessionLast;
+
+    if (gap <= MAX_IDLE_MS) {
+      sessionLast = timestamp;
+      continue;
+    }
+
+    activeMinutes += Math.max(
+      1,
+      Math.floor((sessionLast - sessionStart) / 60_000) + 1
+    );
+
+    sessionStart = timestamp;
+    sessionLast = timestamp;
+  }
+
+  activeMinutes += Math.max(
+    1,
+    Math.floor((sessionLast - sessionStart) / 60_000) + 1
+  );
+}
+
+      
       $("activity-time").textContent = formatActiveTime(activeMinutes);
       $("activity-minutes").textContent =
         `${activeMinutes} aktive Minuten in den letzten ${days} Tagen`;
