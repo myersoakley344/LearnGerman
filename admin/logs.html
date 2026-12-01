@@ -172,6 +172,31 @@
       font-weight: 500;
     }
 
+    .activity-controls {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+      margin-top: 16px;
+      align-items: end;
+    }
+
+    .activity-controls input {
+      max-width: 240px;
+    }
+
+    .activity-summary {
+      display: grid;
+      gap: 4px;
+      margin-top: 10px;
+      padding: 12px;
+      background: #f0f4f7;
+      border-radius: 9px;
+    }
+
+    .activity-summary strong {
+      font-size: 1.15rem;
+    }
+
     .timeline {
       display: grid;
       gap: 10px;
@@ -308,6 +333,16 @@
       .filters button {
         min-width: 130px;
       }
+
+      .activity-controls {
+        grid-template-columns: minmax(160px, 240px) auto;
+        justify-content: start;
+      }
+
+      .activity-controls button {
+        width: auto;
+        min-width: 190px;
+      }
     }
 
     @media (max-width: 420px) {
@@ -387,6 +422,32 @@
       <div class="checkbox-row">
         <input id="show-api" type="checkbox" checked>
         <label for="show-api">API-Aufrufe anzeigen</label>
+      </div>
+
+      <div class="activity-controls">
+        <div>
+          <label for="activity-days">Aktive Zeit der letzten X Tage</label>
+          <input
+            id="activity-days"
+            type="number"
+            min="1"
+            max="3650"
+            value="7"
+          >
+        </div>
+
+        <button
+          id="activity-refresh-button"
+          class="secondary"
+          type="button"
+        >
+          Aktive Zeit berechnen
+        </button>
+      </div>
+
+      <div id="activity-summary" class="activity-summary hidden">
+        <strong id="activity-time">—</strong>
+        <span id="activity-minutes" class="muted"></span>
       </div>
 
       <div id="load-message" class="message" role="status"></div>
@@ -483,6 +544,15 @@
 
     const seconds = Number(milliseconds) / 1000;
     return `${seconds.toFixed(1)} s`;
+  }
+
+  function formatActiveTime(minutes) {
+    const hours = Math.floor(minutes / 60);
+    const remainingMinutes = minutes % 60;
+
+    if (hours === 0) return `${remainingMinutes} Minuten`;
+    if (remainingMinutes === 0) return `${hours} Stunden`;
+    return `${hours} Stunden ${remainingMinutes} Minuten`;
   }
 
   function formatMoney(value, currency = "USD") {
@@ -604,6 +674,111 @@
     return query;
   }
 
+  async function fetchAllActivityTimestamps(
+    table,
+    userId,
+    fromIso,
+    toIso
+  ) {
+    const pageSize = 1000;
+    const timestamps = [];
+    let offset = 0;
+
+    while (true) {
+      const { data, error } = await supabaseClient
+        .from(table)
+        .select("created_at")
+        .eq("user_id", userId)
+        .gte("created_at", fromIso)
+        .lt("created_at", toIso)
+        .order("created_at", { ascending: true })
+        .range(offset, offset + pageSize - 1);
+
+      if (error) throw error;
+
+      const rows = data || [];
+      timestamps.push(
+        ...rows.map(row => row.created_at).filter(Boolean)
+      );
+
+      if (rows.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return timestamps;
+  }
+
+  async function loadActiveTime() {
+    const userId = $("learner-select").value;
+    const days = Number($("activity-days").value);
+
+    if (!userId) return;
+
+    if (!Number.isInteger(days) || days < 1 || days > 3650) {
+      setMessage(
+        $("load-message"),
+        "Bitte gib eine ganze Zahl zwischen 1 und 3650 ein.",
+        true
+      );
+      return;
+    }
+
+    const end = new Date();
+    const start = new Date(end.getTime() - days * 24 * 60 * 60 * 1000);
+
+    $("activity-refresh-button").disabled = true;
+    $("activity-summary").classList.add("hidden");
+    setMessage($("load-message"), "Aktive Zeit wird berechnet …");
+
+    try {
+      const [eventTimestamps, attemptTimestamps] = await Promise.all([
+        fetchAllActivityTimestamps(
+          "learn_events",
+          userId,
+          start.toISOString(),
+          end.toISOString()
+        ),
+        fetchAllActivityTimestamps(
+          "learn_attempts",
+          userId,
+          start.toISOString(),
+          end.toISOString()
+        )
+      ]);
+
+      const activeMinuteBuckets = new Set();
+
+      for (const timestamp of [...eventTimestamps, ...attemptTimestamps]) {
+        const milliseconds = new Date(timestamp).getTime();
+
+        if (Number.isFinite(milliseconds)) {
+          activeMinuteBuckets.add(Math.floor(milliseconds / 60_000));
+        }
+      }
+
+      const activeMinutes = activeMinuteBuckets.size;
+      $("activity-time").textContent = formatActiveTime(activeMinutes);
+      $("activity-minutes").textContent =
+        `${activeMinutes} aktive Minuten in den letzten ${days} Tagen`;
+      $("activity-summary").classList.remove("hidden");
+
+      setMessage(
+        $("load-message"),
+        `Aktive Zeit für die letzten ${days} Tage berechnet.`
+      );
+    } catch (error) {
+      console.error("Could not calculate active time:", error);
+      setMessage(
+        $("load-message"),
+        `Aktive Zeit konnte nicht berechnet werden: ` +
+        `${error.message || error}`,
+        true
+      );
+    } finally {
+      $("activity-refresh-button").disabled = false;
+    }
+  }
+
   async function loadLearnerLog() {
     const userId = $("learner-select").value;
     if (!userId) return;
@@ -612,7 +787,11 @@
     const to = $("date-to").value;
 
     if (from && to && from > to) {
-      setMessage($("load-message"), "Das Startdatum liegt nach dem Enddatum.", true);
+      setMessage(
+        $("load-message"),
+        "Das Startdatum liegt nach dem Enddatum.",
+        true
+      );
       return;
     }
 
@@ -629,12 +808,7 @@
       )
       .eq("user_id", userId);
 
-    eventQuery = rangeForQuery(
-      eventQuery,
-      "created_at",
-      from,
-      to
-    );
+    eventQuery = rangeForQuery(eventQuery, "created_at", from, to);
 
     let attemptQuery = supabaseClient
       .from("learn_attempts")
@@ -649,12 +823,7 @@
       )
       .eq("user_id", userId);
 
-    attemptQuery = rangeForQuery(
-      attemptQuery,
-      "created_at",
-      from,
-      to
-    );
+    attemptQuery = rangeForQuery(attemptQuery, "created_at", from, to);
 
     let testQuery = supabaseClient
       .from("learn_test_runs")
@@ -664,12 +833,7 @@
       )
       .eq("user_id", userId);
 
-    testQuery = rangeForQuery(
-      testQuery,
-      "started_at",
-      from,
-      to
-    );
+    testQuery = rangeForQuery(testQuery, "started_at", from, to);
 
     const queries = [
       eventQuery.order("created_at", { ascending: false }).limit(1000),
@@ -862,7 +1026,6 @@
 
   function itemLabel(item) {
     if (!item) return "Unbekanntes Item";
-
     return `${item.prompt_mg} → ${item.target_de}`;
   }
 
@@ -939,11 +1102,10 @@
       ? itemMap.get(event.item_id)
       : null;
 
-    const title = eventTitle(event);
     const { card, body } = makeEntryCard(
       "event",
       event.client_time || event.created_at,
-      title
+      eventTitle(event)
     );
 
     if (item) addText(body, "entry-line", itemLabel(item));
@@ -956,7 +1118,11 @@
     const usefulPayload = { ...payload };
 
     if (usefulPayload.lessonId) {
-      addText(body, "entry-line muted", `Lektion-ID: ${usefulPayload.lessonId}`);
+      addText(
+        body,
+        "entry-line muted",
+        `Lektion-ID: ${usefulPayload.lessonId}`
+      );
       delete usefulPayload.lessonId;
     }
 
@@ -998,11 +1164,10 @@
     }
 
     if (attempt.target_word_recognized !== null) {
-      const recognized = attempt.target_word_recognized;
       addText(
         body,
         "entry-line",
-        `Zielwort erkannt: ${recognized ? "Ja" : "Nein"}`
+        `Zielwort erkannt: ${attempt.target_word_recognized ? "Ja" : "Nein"}`
       );
     }
 
@@ -1125,8 +1290,7 @@
       ? itemMap.get(usage.item_id)
       : null;
 
-    const title =
-      `API-Aufruf: ${usage.operation} · ${usage.status}`;
+    const title = `API-Aufruf: ${usage.operation} · ${usage.status}`;
 
     const { card, body } = makeEntryCard(
       "api",
@@ -1202,6 +1366,7 @@
   $("refresh-button").addEventListener("click", loadLearnerLog);
   $("learner-select").addEventListener("change", loadLearnerLog);
   $("show-api").addEventListener("change", loadLearnerLog);
+  $("activity-refresh-button").addEventListener("click", loadActiveTime);
 
   $("logout-button").addEventListener("click", async () => {
     await supabaseClient.auth.signOut();
