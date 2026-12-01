@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6f8">
+  <title>LearnGerman – Lektionen zuordnen</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <style>
+    :root {
+      font-family: system-ui, sans-serif;
+      color: #18212b;
+      background: #f4f6f8;
+      font-size: 16px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 14px;
+    }
+
+    main {
+      width: 100%;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin: 6px 0 14px;
+      font-size: 1.45rem;
+      line-height: 1.25;
+    }
+
+    label {
+      display: block;
+      margin: 12px 0 6px;
+      font-weight: 650;
+    }
+
+    input,
+    button {
+      min-height: 46px;
+      padding: 10px 12px;
+      border-radius: 9px;
+      font: inherit;
+    }
+
+    input {
+      border: 1px solid #b8c2cc;
+      background: #fff;
+    }
+
+    button {
+      border: 0;
+      font-weight: 700;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .primary {
+      color: #fff;
+      background: #1769aa;
+    }
+
+    .secondary {
+      color: #17324a;
+      background: #e5edf4;
+    }
+
+    .danger {
+      color: #fff;
+      background: #6d7781;
+    }
+
+    .card {
+      margin: 12px 0;
+      padding: 16px;
+      background: #fff;
+      border: 1px solid #d9e0e6;
+      border-radius: 14px;
+      box-shadow: 0 2px 8px #1020300d;
+    }
+
+    .stack {
+      display: grid;
+      gap: 10px;
+    }
+
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .top-row button {
+      min-width: 105px;
+    }
+
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 8px;
+    }
+
+    .links a {
+      color: #1769aa;
+    }
+
+    .muted {
+      color: #53616f;
+      font-size: 0.92rem;
+      overflow-wrap: anywhere;
+    }
+
+    .message {
+      min-height: 24px;
+      margin-top: 10px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .table-wrap {
+      overflow: auto;
+      margin-top: 14px;
+      border: 1px solid #d9e0e6;
+      border-radius: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #fff;
+    }
+
+    th,
+    td {
+      padding: 11px 12px;
+      border-bottom: 1px solid #e1e6eb;
+      text-align: left;
+      vertical-align: middle;
+    }
+
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: #f0f4f7;
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .learner-name {
+      min-width: 180px;
+      font-weight: 650;
+    }
+
+    .lesson-heading {
+      min-width: 155px;
+      max-width: 220px;
+      overflow-wrap: anywhere;
+    }
+
+    .assignment-cell {
+      text-align: center;
+    }
+
+    .assignment-cell input {
+      width: 22px;
+      min-height: 22px;
+      margin: 0;
+      vertical-align: middle;
+      accent-color: #1769aa;
+    }
+
+    .search-row {
+      display: grid;
+      gap: 10px;
+    }
+
+    @media (min-width: 620px) {
+      .search-row {
+        grid-template-columns: 1fr auto;
+        align-items: end;
+      }
+
+      .search-row button {
+        min-width: 150px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+<main>
+  <section id="login-screen" class="card">
+    <h1>Lektionen zuordnen</h1>
+    <p class="muted">Mit dem Admin-Zugang anmelden.</p>
+
+    <form id="login-form" class="stack">
+      <div>
+        <label for="access-code">Zugangscode</label>
+        <input
+          id="access-code"
+          type="text"
+          autocomplete="username"
+          autocapitalize="none"
+          required
+        >
+      </div>
+
+      <button class="primary" type="submit">Anmelden</button>
+    </form>
+
+    <div id="login-message" class="message" role="status"></div>
+  </section>
+
+  <section id="admin-screen" class="hidden">
+    <header class="card top-row">
+      <div>
+        <strong>Lektionen zuordnen</strong>
+        <div id="admin-name" class="muted"></div>
+        <nav class="links" aria-label="Admin-Seiten">
+          <a href="./index.html">TTS verwalten</a>
+          <a href="./logs.html">Lernprotokolle</a>
+        </nav>
+      </div>
+
+      <button id="logout-button" class="danger" type="button">
+        Abmelden
+      </button>
+    </header>
+
+    <section class="card">
+      <h1>Lektionsübersicht</h1>
+      <p class="muted">
+        Eine markierte Checkbox bedeutet, dass der Lerner die Lektion sehen
+        kann. Änderungen werden unmittelbar gespeichert. Nicht veröffentlichte
+        Lektionen erscheinen weiterhin nicht in der Lern-App.
+      </p>
+
+      <div class="search-row">
+        <div>
+          <label for="search-input">Lerner oder Lektion suchen</label>
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Name oder Titel eingeben"
+          >
+        </div>
+        <button id="refresh-button" class="secondary" type="button">
+          Aktualisieren
+        </button>
+      </div>
+
+      <div id="admin-message" class="message" role="status"></div>
+      <div id="matrix-container"></div>
+    </section>
+  </section>
+</main>
+
+<script>
+  "use strict";
+
+  const SUPABASE_URL =
+    "https://coaiznrxtpdqatvfbsyi.supabase.co";
+
+  const SUPABASE_KEY =
+    "sb_publishable_D0adyb95if5W2IH5WA9JOQ_ENePqpoh";
+
+  const supabaseClient = window.supabase.createClient(
+    SUPABASE_URL,
+    SUPABASE_KEY
+  );
+
+  let currentUser = null;
+  let learners = [];
+  let lessons = [];
+  let assignments = new Set();
+  let saving = new Set();
+
+  const $ = id => document.getElementById(id);
+
+  function setMessage(text, isError = false) {
+    const element = $("admin-message");
+    element.textContent = text;
+    element.style.color = isError ? "#a12626" : "#236b37";
+  }
+
+  function setLoginMessage(text, isError = false) {
+    const element = $("login-message");
+    element.textContent = text;
+    element.style.color = isError ? "#a12626" : "#236b37";
+  }
+
+  async function verifyAdmin(user) {
+    const { data, error } = await supabaseClient
+      .from("learn_profiles")
+      .select("display_name, role")
+      .eq("id", user.id)
+      .single();
+
+    if (error) throw error;
+    if (data.role !== "admin") {
+      throw new Error("Dieses Konto hat keine Admin-Rolle.");
+    }
+
+    return data;
+  }
+
+  async function enterAdmin(user) {
+    const profile = await verifyAdmin(user);
+
+    currentUser = user;
+    $("login-screen").classList.add("hidden");
+    $("admin-screen").classList.remove("hidden");
+    $("admin-name").textContent =
+      profile.display_name || user.email || "";
+
+    await loadData();
+  }
+
+  async function signIn(code) {
+    const normalizedCode = code.trim().toLowerCase();
+    if (!normalizedCode) throw new Error("Bitte Zugangscode eingeben.");
+
+    const { data, error } = await supabaseClient.auth.signInWithPassword({
+      email: `${normalizedCode}@malagasy.local`,
+      password: normalizedCode
+    });
+
+    if (error) throw error;
+
+    try {
+      await enterAdmin(data.user);
+    } catch (error) {
+      await supabaseClient.auth.signOut();
+      throw error;
+    }
+  }
+
+  async function loadData() {
+    setMessage("Lernende, Lektionen und Zuordnungen werden geladen …");
+    $("refresh-button").disabled = true;
+
+    try {
+      const [learnersResult, lessonsResult, assignmentsResult] =
+        await Promise.all([
+          supabaseClient
+            .from("learn_profiles")
+            .select("id, display_name")
+            .eq("role", "learner")
+            .order("display_name"),
+
+          supabaseClient
+            .from("learn_lessons")
+            .select("id, slug, title, order_index, is_published")
+            .order("order_index"),
+
+          supabaseClient
+            .from("learn_lesson_assignments")
+            .select("learner_id, lesson_id")
+        ]);
+
+      for (const result of [
+        learnersResult,
+        lessonsResult,
+        assignmentsResult
+      ]) {
+        if (result.error) throw result.error;
+      }
+
+      learners = learnersResult.data || [];
+      lessons = lessonsResult.data || [];
+      assignments = new Set(
+        (assignmentsResult.data || []).map(row =>
+          assignmentKey(row.learner_id, row.lesson_id)
+        )
+      );
+
+      renderMatrix();
+      setMessage(
+        `${learners.length} Lerner und ${lessons.length} Lektionen geladen.`
+      );
+    } catch (error) {
+      console.error("Could not load assignment data:", error);
+      setMessage(error.message || String(error), true);
+    } finally {
+      $("refresh-button").disabled = false;
+    }
+  }
+
+  function assignmentKey(learnerId, lessonId) {
+    return `${learnerId}:${lessonId}`;
+  }
+
+  function renderMatrix() {
+    const container = $("matrix-container");
+    container.replaceChildren();
+
+    if (!learners.length) {
+      setMessage("Keine Lerner-Profile gefunden.", true);
+      return;
+    }
+
+    if (!lessons.length) {
+      setMessage("Keine Lektionen gefunden.", true);
+      return;
+    }
+
+    const query = $("search-input").value.trim().toLocaleLowerCase("de");
+
+    const visibleLearners = learners.filter(learner =>
+      !query ||
+      String(learner.display_name || "").toLocaleLowerCase("de").includes(query)
+    );
+
+    const visibleLessons = lessons.filter(lesson =>
+      !query ||
+      String(lesson.title || "").toLocaleLowerCase("de").includes(query) ||
+      String(lesson.slug || "").toLocaleLowerCase("de").includes(query)
+    );
+
+    if (!visibleLearners.length) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Keine Lerner passen zur Suche.";
+      container.appendChild(note);
+      return;
+    }
+
+    if (!visibleLessons.length) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Keine Lektionen passen zur Suche.";
+      container.appendChild(note);
+      return;
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-wrap";
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+
+    const learnerHeader = document.createElement("th");
+    learnerHeader.className = "learner-name";
+    learnerHeader.scope = "col";
+    learnerHeader.textContent = "Lerner";
+    headerRow.appendChild(learnerHeader);
+
+    for (const lesson of visibleLessons) {
+      const th = document.createElement("th");
+      th.className = "lesson-heading";
+      th.scope = "col";
+      th.textContent =
+        `${lesson.order_index}. ${lesson.title}` +
+        (lesson.is_published ? "" : " (nicht veröffentlicht)");
+      headerRow.appendChild(th);
+    }
+
+    thead.appendChild(headerRow);
+
+    const tbody = document.createElement("tbody");
+
+    for (const learner of visibleLearners) {
+      const row = document.createElement("tr");
+
+      const nameCell = document.createElement("th");
+      nameCell.className = "learner-name";
+      nameCell.scope = "row";
+      nameCell.textContent = learner.display_name || learner.id;
+      row.appendChild(nameCell);
+
+      for (const lesson of visibleLessons) {
+        const cell = document.createElement("td");
+        cell.className = "assignment-cell";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = assignments.has(
+          assignmentKey(learner.id, lesson.id)
+        );
+        checkbox.setAttribute(
+          "aria-label",
+          `${lesson.title} für ${learner.display_name || learner.id}`
+        );
+
+        const key = assignmentKey(learner.id, lesson.id);
+        checkbox.disabled = saving.has(key);
+        checkbox.addEventListener("change", () => {
+          void updateAssignment(learner, lesson, checkbox);
+        });
+
+        cell.appendChild(checkbox);
+        row.appendChild(cell);
+      }
+
+      tbody.appendChild(row);
+    }
+
+    table.append(thead, tbody);
+    wrapper.appendChild(table);
+    container.appendChild(wrapper);
+  }
+
+  async function updateAssignment(learner, lesson, checkbox) {
+    const key = assignmentKey(learner.id, lesson.id);
+    const shouldAssign = checkbox.checked;
+    const previouslyAssigned = assignments.has(key);
+
+    saving.add(key);
+    checkbox.disabled = true;
+    setMessage(
+      `${shouldAssign ? "Weise zu" : "Entferne Zuordnung"}: ` +
+      `${lesson.title} → ${learner.display_name || learner.id} …`
+    );
+
+    try {
+      if (shouldAssign) {
+        const { error } = await supabaseClient
+          .from("learn_lesson_assignments")
+          .insert({
+            learner_id: learner.id,
+            lesson_id: lesson.id,
+            assigned_by: currentUser.id
+          });
+
+        if (error && error.code !== "23505") throw error;
+        assignments.add(key);
+      } else {
+        const { error } = await supabaseClient
+          .from("learn_lesson_assignments")
+          .delete()
+          .eq("learner_id", learner.id)
+          .eq("lesson_id", lesson.id);
+
+        if (error) throw error;
+        assignments.delete(key);
+      }
+
+      setMessage(
+        shouldAssign
+          ? `„${lesson.title}“ wurde ${learner.display_name || "dem Lerner"} zugewiesen.`
+          : `Die Zuordnung „${lesson.title}“ → ${learner.display_name || "Lerner"} wurde entfernt.`
+      );
+    } catch (error) {
+      console.error("Could not update assignment:", error);
+      checkbox.checked = previouslyAssigned;
+      setMessage(error.message || String(error), true);
+    } finally {
+      saving.delete(key);
+      checkbox.disabled = false;
+    }
+  }
+
+  $("login-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    setLoginMessage("Anmeldung läuft …");
+
+    try {
+      await signIn($("access-code").value);
+      setLoginMessage("");
+    } catch (error) {
+      console.error(error);
+      setLoginMessage(error.message || "Anmeldung fehlgeschlagen.", true);
+    }
+  });
+
+  $("refresh-button").addEventListener("click", loadData);
+  $("search-input").addEventListener("input", renderMatrix);
+
+  $("logout-button").addEventListener("click", async () => {
+    await supabaseClient.auth.signOut();
+    location.reload();
+  });
+
+  async function restoreSession() {
+    const { data, error } = await supabaseClient.auth.getSession();
+    if (error || !data.session?.user) return;
+
+    try {
+      await enterAdmin(data.session.user);
+    } catch (adminError) {
+      console.error(adminError);
+      await supabaseClient.auth.signOut();
+      setLoginMessage(
+        adminError.message || "Adminzugriff nicht möglich.",
+        true
+      );
+    }
+  }
+
+  restoreSession();
+</script>
+</body>
+</html>
