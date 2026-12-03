@@ -18,7 +18,7 @@ const TEST_RECORDING_LIMIT_MS = 4_000;
 const RECORDING_CHUNK_MS = 100;
 const RECORDING_CHUNK_GRACE_MS = 250;
 const MAX_TEST_STARTS = 5;
-const LESSON_TARGET_ARIARY = 2500;
+const DEFAULT_LESSON_BONUS_ARIARY = 2500;
 
 const AUDIO_SAMPLE_RATE = 16000;
 
@@ -50,6 +50,7 @@ let manualStop = false;
 let isBusy = false;
 
 let passedWordChecks = new Set();
+let paidLessonIds = new Set();
 let lastRecordingUrl = null;
 let completedAriaryByLesson = new Map();
 let totalCompletedAriary = 0;
@@ -58,6 +59,7 @@ let testRunState = null;
 let testEligibility = {
   starts: 0,
   completed: false,
+  isPaid: false,
   maxScoreReached: false,
   latestCompletedScore: null,
   latestCompletedAriary: 0,
@@ -103,15 +105,36 @@ function currentItem() {
   return items[currentIndex] || null;
 }
 
-function getWordMaxAriary(wordCount) {
-  if (!wordCount || wordCount <= 0) return 0;
-  return Math.round(LESSON_TARGET_ARIARY / wordCount / 10) * 10;
+function resolveLessonBonus(value) {
+  if (value === null || value === undefined || value === "") {
+    return DEFAULT_LESSON_BONUS_ARIARY;
+  }
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return DEFAULT_LESSON_BONUS_ARIARY;
+  return Math.max(0, Math.round(numeric));
 }
 
-function getWordEarnedAriary(wordCount, score) {
-  const n = Number(score);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.round(getWordMaxAriary(wordCount) * n);
+function getWordMaxAriary(bonusAriary, wordCount, wordIndex) {
+  const bonus = resolveLessonBonus(bonusAriary);
+  if (!wordCount || wordCount <= 0) return 0;
+
+  const base = Math.floor(bonus / wordCount);
+  const remainder = bonus % wordCount;
+  const index = Number(wordIndex);
+
+  return base + (index >= 0 && index < remainder ? 1 : 0);
+}
+
+function getWordEarnedAriary(bonusAriary, wordCount, wordIndex, score) {
+  const numericScore = Number(score);
+  if (!Number.isFinite(numericScore) || numericScore <= 0) return 0;
+
+  const wordMaximum = getWordMaxAriary(bonusAriary, wordCount, wordIndex);
+  return Math.round(wordMaximum * numericScore);
+}
+
+function getLessonItemIndex(itemId, itemList = items) {
+  return itemList.findIndex(item => item.id === itemId);
 }
 
 function formatAriary(amount) {
@@ -119,8 +142,22 @@ function formatAriary(amount) {
   return `${new Intl.NumberFormat("de-DE").format(rounded)} Ariary`;
 }
 
+function recalculateTotalUnpaidAriary() {
+  let total = 0;
+  for (const [lessonId, amount] of completedAriaryByLesson) {
+    if (!paidLessonIds.has(lessonId)) {
+      total += amount;
+    }
+  }
+  totalCompletedAriary = total;
+  renderEarnedAriary();
+}
+
 function getDisplayedAriary() {
   if (testRunState?.active) {
+    if (paidLessonIds.has(testRunState.lessonId)) {
+      return totalCompletedAriary;
+    }
     const previous = completedAriaryByLesson.get(testRunState.lessonId) || 0;
     return totalCompletedAriary - previous + testRunState.ariary;
   }
@@ -129,7 +166,10 @@ function getDisplayedAriary() {
 
 function renderEarnedAriary() {
   const badge = $("earned-ariary");
-  if (badge) badge.textContent = `Vola azo: ${formatAriary(getDisplayedAriary())}`;
+  if (badge) {
+    badge.textContent =
+      `Vola mbola tsy voaloa: ${formatAriary(getDisplayedAriary())}`;
+  }
 }
 
 function setBusy(value) {
@@ -328,6 +368,7 @@ async function enterApp(user) {
 
 async function loadTotalEarnedAriary() {
   completedAriaryByLesson = new Map();
+  paidLessonIds = new Set();
   totalCompletedAriary = 0;
 
   if (!currentUser) {
@@ -335,15 +376,32 @@ async function loadTotalEarnedAriary() {
     return;
   }
 
-  const [runsRes, itemsRes] = await Promise.all([
+  const [runsRes, itemsRes, lessonsRes, paymentsRes] = await Promise.all([
     supabaseClient
       .from("learn_test_runs")
       .select("id, lesson_id, final_score")
       .eq("user_id", currentUser.id)
       .eq("status", "completed")
       .is("voided_at", null),
-    supabaseClient.from("learn_learner_items").select("id, lesson_id")
+    supabaseClient
+      .from("learn_learner_items")
+      .select("id, lesson_id, order_index"),
+    supabaseClient
+      .from("learn_lessons")
+      .select("id, bonus_ariary"),
+    supabaseClient
+      .from("learn_lesson_payments")
+      .select("lesson_id")
+      .eq("learner_id", currentUser.id)
   ]);
+
+  if (paymentsRes.error) {
+    console.error("Could not load lesson payments:", paymentsRes.error);
+  } else {
+    for (const payment of paymentsRes.data || []) {
+      paidLessonIds.add(payment.lesson_id);
+    }
+  }
 
   if (runsRes.error) {
     console.error("Could not load earned Ariary:", runsRes.error);
@@ -357,44 +415,85 @@ async function loadTotalEarnedAriary() {
     return;
   }
 
-  const wordCounts = new Map();
+  const bonusByLesson = new Map(
+    (lessonsRes.data || []).map(lesson => [
+      lesson.id,
+      resolveLessonBonus(lesson.bonus_ariary)
+    ])
+  );
+
+  const itemsByLesson = new Map();
+  const lessonByItemId = new Map();
+
   if (!itemsRes.error) {
-    for (const row of itemsRes.data || []) {
-      wordCounts.set(row.lesson_id, (wordCounts.get(row.lesson_id) || 0) + 1);
+    for (const item of itemsRes.data || []) {
+      const list = itemsByLesson.get(item.lesson_id) || [];
+      list.push(item);
+      itemsByLesson.set(item.lesson_id, list);
+      lessonByItemId.set(item.id, item.lesson_id);
     }
+  }
+
+  const itemPositionById = new Map();
+  const wordCountByLesson = new Map();
+
+  for (const [lessonId, lessonItems] of itemsByLesson) {
+    lessonItems.sort(
+      (a, b) =>
+        a.order_index - b.order_index ||
+        String(a.id).localeCompare(String(b.id))
+    );
+    wordCountByLesson.set(lessonId, lessonItems.length);
+    lessonItems.forEach((item, index) => {
+      itemPositionById.set(item.id, index);
+    });
   }
 
   const runIds = runs.map(run => run.id);
   const { data: attemptsData, error: attemptsErr } = await supabaseClient
     .from("learn_attempts")
-    .select("test_run_id, final_score")
+    .select("test_run_id, item_id, final_score")
     .eq("user_id", currentUser.id)
     .eq("mode", "test")
     .in("test_run_id", runIds)
     .limit(5000);
 
+  if (attemptsErr) {
+    console.error("Could not load test attempts for Ariary:", attemptsErr);
+  }
+
   const attemptsByRun = new Map();
-  if (!attemptsErr && attemptsData) {
-    for (const attempt of attemptsData) {
-      if (!attempt.test_run_id) continue;
-      const list = attemptsByRun.get(attempt.test_run_id) || [];
-      list.push(attempt);
-      attemptsByRun.set(attempt.test_run_id, list);
-    }
+  for (const attempt of attemptsData || []) {
+    if (!attempt.test_run_id) continue;
+    const list = attemptsByRun.get(attempt.test_run_id) || [];
+    list.push(attempt);
+    attemptsByRun.set(attempt.test_run_id, list);
   }
 
   for (const run of runs) {
+    const bonus = bonusByLesson.has(run.lesson_id)
+      ? bonusByLesson.get(run.lesson_id)
+      : DEFAULT_LESSON_BONUS_ARIARY;
+    const wordCount = wordCountByLesson.get(run.lesson_id) || 0;
     const runAttempts = attemptsByRun.get(run.id) || [];
-    const count = wordCounts.get(run.lesson_id) || runAttempts.length || items.length;
     let runAriary = 0;
 
-    if (runAttempts.length > 0 && count > 0) {
+    if (wordCount > 0 && runAttempts.length > 0) {
       for (const attempt of runAttempts) {
-        runAriary += getWordEarnedAriary(count, attempt.final_score);
+        if (lessonByItemId.get(attempt.item_id) !== run.lesson_id) continue;
+        const wordIndex = itemPositionById.get(attempt.item_id);
+        if (wordIndex === undefined) continue;
+
+        runAriary += getWordEarnedAriary(
+          bonus,
+          wordCount,
+          wordIndex,
+          attempt.final_score
+        );
       }
-    } else if (count > 0) {
+    } else {
       runAriary = Math.round(
-        (Number(run.final_score) || 0) * count * getWordMaxAriary(count)
+        bonus * Math.max(0, Number(run.final_score) || 0)
       );
     }
 
@@ -402,17 +501,16 @@ async function loadTotalEarnedAriary() {
       run.lesson_id,
       (completedAriaryByLesson.get(run.lesson_id) || 0) + runAriary
     );
-    totalCompletedAriary += runAriary;
   }
 
-  renderEarnedAriary();
+  recalculateTotalUnpaidAriary();
 }
 
 async function loadLessons() {
   showMessage("Maka ny lesona …");
   const { data, error } = await supabaseClient
     .from("learn_lessons")
-    .select("id, slug, title, order_index")
+    .select("id, slug, title, order_index, bonus_ariary")
     .eq("is_published", true)
     .order("order_index");
 
@@ -456,7 +554,8 @@ async function loadItems(lessonId) {
       "id, lesson_id, order_index, prompt_mg, target_de, tts_audio_path, max_reward_eur"
     )
     .eq("lesson_id", lessonId)
-    .order("order_index");
+    .order("order_index")
+    .order("id");
 
   if (error) {
     console.error(error);
@@ -530,6 +629,7 @@ async function loadTestEligibility(lessonId) {
   testEligibility = {
     starts: 0,
     completed: false,
+    isPaid: paidLessonIds.has(lessonId),
     maxScoreReached: false,
     latestCompletedScore: null,
     latestCompletedAriary: completedAriaryByLesson.get(lessonId) || 0,
@@ -541,22 +641,44 @@ async function loadTestEligibility(lessonId) {
     return;
   }
 
-  const { data, error } = await supabaseClient
-    .from("learn_test_runs")
-    .select("id, status, voided_at, final_score, completed_at")
-    .eq("user_id", currentUser.id)
-    .eq("lesson_id", lessonId)
-    .order("started_at", { ascending: false })
-    .limit(100);
+  const [runsRes, paymentRes] = await Promise.all([
+    supabaseClient
+      .from("learn_test_runs")
+      .select("id, status, voided_at, final_score, completed_at")
+      .eq("user_id", currentUser.id)
+      .eq("lesson_id", lessonId)
+      .order("started_at", { ascending: false })
+      .limit(100),
+    supabaseClient
+      .from("learn_lesson_payments")
+      .select("lesson_id")
+      .eq("learner_id", currentUser.id)
+      .eq("lesson_id", lessonId)
+      .maybeSingle()
+  ]);
 
-  if (error) {
-    console.error("Could not load test runs:", error);
+  if (runsRes.error || paymentRes.error) {
+    if (runsRes.error) console.error("Could not load test runs:", runsRes.error);
+    if (paymentRes.error) {
+      console.error("Could not load lesson payment status:", paymentRes.error);
+    }
     testEligibility.loadFailed = true;
     renderTestControls();
     return;
   }
 
-  const runs = data || [];
+  const wasPaid = paidLessonIds.has(lessonId);
+  const isPaid = Boolean(paymentRes.data);
+  if (isPaid) {
+    paidLessonIds.add(lessonId);
+  } else {
+    paidLessonIds.delete(lessonId);
+  }
+  if (wasPaid !== isPaid) {
+    recalculateTotalUnpaidAriary();
+  }
+
+  const runs = runsRes.data || [];
   for (const run of runs) {
     if (run.status !== "in_progress") continue;
     const { error: updateError } = await supabaseClient
@@ -573,18 +695,19 @@ async function loadTestEligibility(lessonId) {
   const validRun =
     runs.find(run => run.status === "completed" && !run.voided_at) || null;
 
+  const lesson = lessons.find(value => value.id === lessonId);
+  const lessonBonus = resolveLessonBonus(lesson?.bonus_ariary);
+
   testEligibility.starts = runs.length;
   testEligibility.completed = Boolean(validRun);
+  testEligibility.isPaid = isPaid;
   testEligibility.latestCompletedScore = validRun ? validRun.final_score : null;
   testEligibility.maxScoreReached =
     Boolean(validRun) && Number(validRun.final_score) >= 0.9999;
   testEligibility.latestCompletedAriary = validRun
-    ? completedAriaryByLesson.get(lessonId) ||
-      Math.round(
-        (Number(validRun.final_score) || 0) *
-        items.length *
-        getWordMaxAriary(items.length)
-      )
+    ? completedAriaryByLesson.has(lessonId)
+      ? completedAriaryByLesson.get(lessonId)
+      : Math.round(lessonBonus * (Number(validRun.final_score) || 0))
     : 0;
 
   renderTestControls();
@@ -618,6 +741,16 @@ function renderTestControls() {
     startBtn.textContent = "Hanomboka ny fitsapana";
     status.textContent =
       "Tsy voaray ny satan'ny fitsapana. Avereno sokafana ny pejy.";
+    startBtn.disabled = true;
+    return;
+  }
+
+  if (testEligibility.isPaid) {
+    startBtn.textContent = "Efa voaloa";
+    status.textContent = testEligibility.completed
+      ? `Efa voaloa ity lesona ity (${Number(testEligibility.latestCompletedScore).toFixed(2)} · ` +
+        `${formatAriary(testEligibility.latestCompletedAriary)}). Tsy azo atao intsony ny fitsapana.`
+      : "Efa voaloa ity lesona ity. Tsy azo atao intsony ny fitsapana.";
     startBtn.disabled = true;
     return;
   }
@@ -1326,6 +1459,7 @@ async function startLessonTest() {
 
   if (
     testEligibility.loadFailed ||
+    testEligibility.isPaid ||
     testEligibility.maxScoreReached ||
     testEligibility.starts >= MAX_TEST_STARTS ||
     getPassedWordCheckCount() < getRequiredWordsForTest()
@@ -1334,7 +1468,8 @@ async function startLessonTest() {
     return;
   }
 
-  if (!items.length || items.some(item => item.max_reward_eur == null)) {
+  const lesson = lessons.find(value => value.id === lessonId);
+  if (!lesson || !items.length || items.some(item => item.max_reward_eur == null)) {
     showMessage("Tsy afaka nanomboka ny fitsapana (tsy ampy ny angona).", true);
     return;
   }
@@ -1374,6 +1509,7 @@ async function startLessonTest() {
   testRunState = {
     id: data.id,
     lessonId,
+    bonusAriary: resolveLessonBonus(lesson.bonus_ariary),
     queue: shuffleItems(items),
     index: 0,
     scoreSum: 0,
@@ -1456,7 +1592,12 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
 
   const earned = wordAriary !== null
     ? wordAriary
-    : getWordEarnedAriary(run.queue.length, numericScore);
+    : getWordEarnedAriary(
+        run.bonusAriary,
+        run.queue.length,
+        getLessonItemIndex(answeredItem.id),
+        numericScore
+      );
 
   run.scoreSum += numericScore;
   run.reward += (Number(answeredItem.max_reward_eur) || 0) * numericScore;
@@ -1505,13 +1646,10 @@ async function advanceLessonTest(score, expectedRunId, wordAriary = null) {
     finalAriary
   });
 
-  const previousLessonAriary = completedAriaryByLesson.get(lessonId) || 0;
   completedAriaryByLesson.set(lessonId, finalAriary);
-  totalCompletedAriary =
-    totalCompletedAriary - previousLessonAriary + finalAriary;
 
   testRunState = null;
-  renderEarnedAriary();
+  recalculateTotalUnpaidAriary();
   await loadTestEligibility(lessonId);
   renderItem({ keepMessage: true });
 
@@ -1798,7 +1936,12 @@ async function evaluateRecording({
 
   if (mode === "test") {
     const wordAriary = finalScore !== null && testRunState?.active
-      ? getWordEarnedAriary(testRunState.queue.length, finalScore)
+      ? getWordEarnedAriary(
+          testRunState.bonusAriary,
+          testRunState.queue.length,
+          getLessonItemIndex(item.id),
+          finalScore
+        )
       : null;
 
     const needsComparison = recognized;
