@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6f8">
+  <title>LearnGerman – Boni &amp; Auszahlungen</title>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <style>
+    :root {
+      font-family: system-ui, sans-serif;
+      color: #18212b;
+      background: #f4f6f8;
+      font-size: 16px;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 14px;
+    }
+
+    main {
+      width: 100%;
+      max-width: 1150px;
+      margin: 0 auto;
+    }
+
+    h1 {
+      margin: 6px 0 14px;
+      font-size: 1.45rem;
+      line-height: 1.25;
+    }
+
+    h2 {
+      margin: 0 0 10px;
+      font-size: 1.15rem;
+    }
+
+    label {
+      display: block;
+      margin: 12px 0 6px;
+      font-weight: 650;
+    }
+
+    input,
+    button {
+      min-height: 44px;
+      padding: 9px 12px;
+      border-radius: 9px;
+      font: inherit;
+    }
+
+    input {
+      border: 1px solid #b8c2cc;
+      background: #fff;
+    }
+
+    button {
+      border: 0;
+      font-weight: 700;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .primary {
+      color: #fff;
+      background: #1769aa;
+    }
+
+    .secondary {
+      color: #17324a;
+      background: #e5edf4;
+    }
+
+    .danger {
+      color: #fff;
+      background: #6d7781;
+    }
+
+    .card {
+      margin: 12px 0;
+      padding: 16px;
+      background: #fff;
+      border: 1px solid #d9e0e6;
+      border-radius: 14px;
+      box-shadow: 0 2px 8px #1020300d;
+    }
+
+    .stack {
+      display: grid;
+      gap: 10px;
+    }
+
+    .top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .top-row button {
+      min-width: 105px;
+    }
+
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 8px;
+    }
+
+    .links a {
+      color: #1769aa;
+    }
+
+    .muted {
+      color: #53616f;
+      font-size: 0.9rem;
+      overflow-wrap: anywhere;
+    }
+
+    .message {
+      min-height: 24px;
+      margin-top: 10px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .table-wrap {
+      overflow: auto;
+      margin-top: 12px;
+      border: 1px solid #d9e0e6;
+      border-radius: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #fff;
+    }
+
+    th,
+    td {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e1e6eb;
+      text-align: left;
+      vertical-align: middle;
+    }
+
+    th {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      background: #f0f4f7;
+    }
+
+    tr:last-child td,
+    tr:last-child th {
+      border-bottom: 0;
+    }
+
+    .bonus-form {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .bonus-form input {
+      width: 130px;
+    }
+
+    .learner-name {
+      min-width: 170px;
+      font-weight: 650;
+    }
+
+    .total-cell {
+      min-width: 125px;
+      white-space: nowrap;
+      font-weight: 700;
+    }
+
+    .total-open {
+      color: #176438;
+    }
+
+    .lesson-heading {
+      min-width: 155px;
+      max-width: 220px;
+      overflow-wrap: anywhere;
+    }
+
+    .payment-cell {
+      text-align: center;
+      min-width: 130px;
+    }
+
+    .payment-wrap {
+      display: grid;
+      justify-items: center;
+      gap: 4px;
+    }
+
+    .payment-wrap input {
+      width: 22px;
+      min-height: 22px;
+      margin: 0;
+      accent-color: #1769aa;
+    }
+
+    .amount-badge {
+      font-size: 0.86rem;
+      font-weight: 650;
+    }
+
+    .amount-paid {
+      color: #53616f;
+      text-decoration: line-through;
+    }
+
+    .search-row {
+      display: grid;
+      gap: 10px;
+    }
+
+    @media (min-width: 620px) {
+      .search-row {
+        grid-template-columns: 1fr auto;
+        align-items: end;
+      }
+
+      .search-row button {
+        min-width: 150px;
+      }
+    }
+  </style>
+</head>
+
+<body>
+<main>
+  <section id="login-screen" class="card">
+    <h1>Boni &amp; Auszahlungen</h1>
+    <p class="muted">Mit dem Admin-Zugang anmelden.</p>
+
+    <form id="login-form" class="stack">
+      <div>
+        <label for="access-code">Zugangscode</label>
+        <input
+          id="access-code"
+          type="text"
+          autocomplete="username"
+          autocapitalize="none"
+          required
+        >
+      </div>
+
+      <button class="primary" type="submit">Anmelden</button>
+    </form>
+
+    <div id="login-message" class="message" role="status"></div>
+  </section>
+
+  <section id="admin-screen" class="hidden">
+    <header class="card top-row">
+      <div>
+        <strong>Boni &amp; Auszahlungen</strong>
+        <div id="admin-name" class="muted"></div>
+        <nav class="links" aria-label="Admin-Seiten">
+          <a href="./index.html">TTS verwalten</a>
+          <a href="./assignments.html">Lektionen zuordnen</a>
+          <a href="./logs.html">Lernprotokolle</a>
+        </nav>
+      </div>
+
+      <button id="logout-button" class="danger" type="button">
+        Abmelden
+      </button>
+    </header>
+
+    <section class="card">
+      <h1>Lektionsboni (Ariary)</h1>
+      <p class="muted">
+        Hier kannst du den maximalen Ariary-Bonus je Lektion einstellen.
+        Änderungen wirken sich auf laufende und abgeschlossene Tests aus.
+      </p>
+      <div id="bonus-message" class="message" role="status"></div>
+      <div id="bonus-table-container"></div>
+    </section>
+
+    <section class="card">
+      <h1>Auszahlungen pro Lerner</h1>
+      <p class="muted">
+        Markiere eine Lektion als „bezahlt“, sobald das Geld ausgezahlt wurde.
+        Bezahlte Lektionen werden beim Lerner nicht mehr als offener Betrag
+        angezeigt und für weitere Tests gesperrt.
+      </p>
+
+      <div class="search-row">
+        <div>
+          <label for="search-input">Lerner oder Lektion suchen</label>
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Name oder Titel eingeben"
+          >
+        </div>
+        <button id="refresh-button" class="secondary" type="button">
+          Aktualisieren
+        </button>
+      </div>
+
+      <div id="payment-message" class="message" role="status"></div>
+      <div id="matrix-container"></div>
+    </section>
+  </section>
+</main>
+
+<script>
+  "use strict";
+
+  const SUPABASE_URL =
+    "https://coaiznrxtpdqatvfbsyi.supabase.co";
+
+  const SUPABASE_KEY =
+    "sb_publishable_D0adyb95if5W2IH5WA9JOQ_ENePqpoh";
+
+  const DEFAULT_BONUS_ARIARY = 2500;
+
+  const supabaseClient = window.supabase.createClient(
+    SUPABASE_URL,
+    SUPABASE_KEY
+  );
+
+  let currentUser = null;
+  let learners = [];
+  let lessons = [];
+  let items = [];
+  let testRuns = [];
+  let testAttempts = [];
+  let payments = new Map();
+  let savingPayments = new Set();
+  let savingBonuses = new Set();
+
+  const $ = id => document.getElementById(id);
+
+  function setStatus(elementId, text, isError = false) {
+    const el = $(elementId);
+    el.textContent = text;
+    el.style.color = isError ? "#a12626" : "#236b37";
+  }
+
+  function resolveBonus(value) {
+    if (value === null || value === undefined || value === "") {
+      return DEFAULT_BONUS_ARIARY;
+    }
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return DEFAULT_BONUS_ARIARY;
+    return Math.max(0, Math.round(numeric));
+  }
+
+  function getWordMaxAriary(bonusAriary, wordCount, wordIndex) {
+    const bonus = resolveBonus(bonusAriary);
+    if (!wordCount || wordCount <= 0) return 0;
+
+    const base = Math.floor(bonus / wordCount);
+    const remainder = bonus % wordCount;
+    const index = Number(wordIndex);
+    return base + (index >= 0 && index < remainder ? 1 : 0);
+  }
+
+  function getWordEarnedAriary(bonusAriary, wordCount, wordIndex, score) {
+    const numericScore = Number(score);
+    if (!Number.isFinite(numericScore) || numericScore <= 0) return 0;
+    const wordMax = getWordMaxAriary(bonusAriary, wordCount, wordIndex);
+    return Math.round(wordMax * numericScore);
+  }
+
+  function formatAriary(amount) {
+    const rounded = Math.round(Number(amount) || 0);
+    return `${new Intl.NumberFormat("de-DE").format(rounded)} Ar`;
+  }
+
+  function paymentKey(learnerId, lessonId) {
+    return `${learnerId}:${lessonId}`;
+  }
+
+  async function fetchAllRows(buildQuery) {
+    const pageSize = 1000;
+    const rows = [];
+    let offset = 0;
+
+    while (true) {
+      const { data, error } = await buildQuery()
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+
+      const batch = data || [];
+      rows.push(...batch);
+      if (batch.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return rows;
+  }
+
+  async function verifyAdmin(user) {
+    const { data, error } = await supabaseClient
+      .from("learn_profiles")
+      .select("display_name, role")
+      .eq("id", user.id)
+      .single();
+
+    if (error) throw error;
+    if (data.role !== "admin") {
+      throw new Error("Dieses Konto hat keine Admin-Rolle.");
+    }
+    return data;
+  }
+
+  async function enterAdmin(user) {
+    const profile = await verifyAdmin(user);
+    currentUser = user;
+    $("login-screen").classList.add("hidden");
+    $("admin-screen").classList.remove("hidden");
+    $("admin-name").textContent =
+      profile.display_name || user.email || "";
+
+    await loadData();
+  }
+
+  async function signIn(code) {
+    const normalizedCode = code.trim().toLowerCase();
+    if (!normalizedCode) throw new Error("Bitte Zugangscode eingeben.");
+
+    const { data, error } = await supabaseClient.auth.signInWithPassword({
+      email: `${normalizedCode}@malagasy.local`,
+      password: normalizedCode
+    });
+
+    if (error) throw error;
+
+    try {
+      await enterAdmin(data.user);
+    } catch (adminError) {
+      await supabaseClient.auth.signOut();
+      throw adminError;
+    }
+  }
+
+  async function loadData() {
+    setStatus("payment-message", "Lade Lektionen, Tests und Zahlungen …");
+    setStatus("bonus-message", "");
+    $("refresh-button").disabled = true;
+
+    try {
+      const [
+        learnersRes,
+        lessonsRes,
+        paymentsRes,
+        allItems,
+        allRuns,
+        allAttempts
+      ] = await Promise.all([
+        supabaseClient
+          .from("learn_profiles")
+          .select("id, display_name")
+          .eq("role", "learner")
+          .order("display_name"),
+        supabaseClient
+          .from("learn_lessons")
+          .select("id, slug, title, order_index, is_published, bonus_ariary")
+          .order("order_index"),
+        supabaseClient
+          .from("learn_lesson_payments")
+          .select("learner_id, lesson_id, paid_at"),
+        fetchAllRows(() =>
+          supabaseClient
+            .from("learn_items")
+            .select("id, lesson_id, order_index")
+            .eq("is_active", true)
+            .order("order_index")
+            .order("id")
+        ),
+        fetchAllRows(() =>
+          supabaseClient
+            .from("learn_test_runs")
+            .select("id, user_id, lesson_id, final_score")
+            .eq("status", "completed")
+            .is("voided_at", null)
+            .order("id")
+        ),
+        fetchAllRows(() =>
+          supabaseClient
+            .from("learn_attempts")
+            .select("test_run_id, item_id, final_score")
+            .eq("mode", "test")
+            .order("id")
+        )
+      ]);
+
+      for (const res of [learnersRes, lessonsRes, paymentsRes]) {
+        if (res.error) throw res.error;
+      }
+
+      learners = learnersRes.data || [];
+      lessons = lessonsRes.data || [];
+      items = allItems;
+      testRuns = allRuns;
+      testAttempts = allAttempts;
+      payments = new Map(
+        (paymentsRes.data || []).map(row => [
+          paymentKey(row.learner_id, row.lesson_id),
+          row
+        ])
+      );
+
+      renderBonusTable();
+      renderPaymentMatrix();
+      setStatus(
+        "payment-message",
+        `${learners.length} Lerner und ${lessons.length} Lektionen geladen.`
+      );
+    } catch (error) {
+      console.error("Could not load payment data:", error);
+      setStatus("payment-message", error.message || String(error), true);
+    } finally {
+      $("refresh-button").disabled = false;
+    }
+  }
+
+  function computeEarnedByLearnerLesson() {
+    const bonusByLesson = new Map(
+      lessons.map(lesson => [lesson.id, resolveBonus(lesson.bonus_ariary)])
+    );
+
+    const itemsByLesson = new Map();
+    const lessonByItemId = new Map();
+
+    for (const item of items) {
+      const list = itemsByLesson.get(item.lesson_id) || [];
+      list.push(item);
+      itemsByLesson.set(item.lesson_id, list);
+      lessonByItemId.set(item.id, item.lesson_id);
+    }
+
+    const itemPositionById = new Map();
+    const wordCountByLesson = new Map();
+
+    for (const [lessonId, lessonItems] of itemsByLesson) {
+      lessonItems.sort(
+        (a, b) =>
+          a.order_index - b.order_index ||
+          String(a.id).localeCompare(String(b.id))
+      );
+      wordCountByLesson.set(lessonId, lessonItems.length);
+      lessonItems.forEach((item, index) => {
+        itemPositionById.set(item.id, index);
+      });
+    }
+
+    const attemptsByRun = new Map();
+    for (const attempt of testAttempts) {
+      if (!attempt.test_run_id) continue;
+      const list = attemptsByRun.get(attempt.test_run_id) || [];
+      list.push(attempt);
+      attemptsByRun.set(attempt.test_run_id, list);
+    }
+
+    const earnedMap = new Map();
+    const hasCompletedMap = new Set();
+
+    for (const run of testRuns) {
+      const bonus = bonusByLesson.has(run.lesson_id)
+        ? bonusByLesson.get(run.lesson_id)
+        : DEFAULT_BONUS_ARIARY;
+      const wordCount = wordCountByLesson.get(run.lesson_id) || 0;
+      const runAttempts = attemptsByRun.get(run.id) || [];
+      let runAriary = 0;
+
+      if (wordCount > 0 && runAttempts.length > 0) {
+        for (const attempt of runAttempts) {
+          if (lessonByItemId.get(attempt.item_id) !== run.lesson_id) continue;
+          const wordIndex = itemPositionById.get(attempt.item_id);
+          if (wordIndex === undefined) continue;
+
+          runAriary += getWordEarnedAriary(
+            bonus,
+            wordCount,
+            wordIndex,
+            attempt.final_score
+          );
+        }
+      } else {
+        runAriary = Math.round(
+          bonus * Math.max(0, Number(run.final_score) || 0)
+        );
+      }
+
+      const key = paymentKey(run.user_id, run.lesson_id);
+      hasCompletedMap.add(key);
+      earnedMap.set(key, (earnedMap.get(key) || 0) + runAriary);
+    }
+
+    return { earnedMap, hasCompletedMap };
+  }
+
+  function renderBonusTable() {
+    const container = $("bonus-table-container");
+    container.replaceChildren();
+
+    if (!lessons.length) {
+      setStatus("bonus-message", "Keine Lektionen gefunden.", true);
+      return;
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-wrap";
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+
+    for (const title of ["Lektion", "Status", "Bonus (Ariary)"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = title;
+      headerRow.appendChild(th);
+    }
+    thead.appendChild(headerRow);
+
+    const tbody = document.createElement("tbody");
+
+    for (const lesson of lessons) {
+      const row = document.createElement("tr");
+
+      const titleCell = document.createElement("th");
+      titleCell.scope = "row";
+      titleCell.textContent = `${lesson.order_index}. ${lesson.title}`;
+
+      const statusCell = document.createElement("td");
+      statusCell.className = "muted";
+      statusCell.textContent = lesson.is_published
+        ? "Veröffentlicht"
+        : "Entwurf";
+
+      const bonusCell = document.createElement("td");
+      const form = document.createElement("form");
+      form.className = "bonus-form";
+
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.step = "1";
+      input.required = true;
+      input.value = String(resolveBonus(lesson.bonus_ariary));
+      input.disabled = savingBonuses.has(lesson.id);
+      input.setAttribute("aria-label", `Bonus für ${lesson.title}`);
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "primary";
+      saveBtn.textContent = "Speichern";
+      saveBtn.disabled = savingBonuses.has(lesson.id);
+
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        void saveLessonBonus(lesson, input, saveBtn);
+      });
+
+      form.append(input, saveBtn);
+      bonusCell.appendChild(form);
+      row.append(titleCell, statusCell, bonusCell);
+      tbody.appendChild(row);
+    }
+
+    table.append(thead, tbody);
+    wrapper.appendChild(table);
+    container.appendChild(wrapper);
+  }
+
+  async function saveLessonBonus(lesson, input, saveBtn) {
+    const parsed = Number(input.value);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      setStatus(
+        "bonus-message",
+        "Bitte eine ganze Zahl >= 0 für den Bonus eingeben.",
+        true
+      );
+      return;
+    }
+
+    savingBonuses.add(lesson.id);
+    input.disabled = true;
+    saveBtn.disabled = true;
+    setStatus("bonus-message", `Speichere Bonus für „${lesson.title}“ …`);
+
+    try {
+      const { error } = await supabaseClient
+        .from("learn_lessons")
+        .update({
+          bonus_ariary: parsed,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", lesson.id);
+
+      if (error) throw error;
+
+      lesson.bonus_ariary = parsed;
+      renderPaymentMatrix();
+      setStatus(
+        "bonus-message",
+        `Bonus für „${lesson.title}“ auf ${parsed} Ariary gespeichert.`
+      );
+    } catch (error) {
+      console.error("Could not update lesson bonus:", error);
+      setStatus("bonus-message", error.message || String(error), true);
+    } finally {
+      savingBonuses.delete(lesson.id);
+      input.disabled = false;
+      saveBtn.disabled = false;
+    }
+  }
+
+  function renderPaymentMatrix() {
+    const container = $("matrix-container");
+    container.replaceChildren();
+
+    if (!learners.length || !lessons.length) return;
+
+    const query = $("search-input").value.trim().toLocaleLowerCase("de");
+
+    const visibleLearners = learners.filter(learner =>
+      !query ||
+      String(learner.display_name || "")
+        .toLocaleLowerCase("de")
+        .includes(query)
+    );
+
+    const visibleLessons = lessons.filter(lesson =>
+      !query ||
+      String(lesson.title || "").toLocaleLowerCase("de").includes(query) ||
+      String(lesson.slug || "").toLocaleLowerCase("de").includes(query)
+    );
+
+    if (!visibleLearners.length || !visibleLessons.length) {
+      const note = document.createElement("p");
+      note.className = "muted";
+      note.textContent = "Keine Einträge passen zur Suche.";
+      container.appendChild(note);
+      return;
+    }
+
+    const { earnedMap, hasCompletedMap } = computeEarnedByLearnerLesson();
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-wrap";
+
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+
+    for (const label of ["Lerner", "Noch offen", "Bezahlt"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = label;
+      headerRow.appendChild(th);
+    }
+
+    for (const lesson of visibleLessons) {
+      const th = document.createElement("th");
+      th.className = "lesson-heading";
+      th.scope = "col";
+      th.textContent =
+        `${lesson.order_index}. ${lesson.title} ` +
+        `(${resolveBonus(lesson.bonus_ariary)} Ar)`;
+      headerRow.appendChild(th);
+    }
+
+    thead.appendChild(headerRow);
+    const tbody = document.createElement("tbody");
+
+    for (const learner of visibleLearners) {
+      let openTotal = 0;
+      let paidTotal = 0;
+
+      for (const lesson of lessons) {
+        const key = paymentKey(learner.id, lesson.id);
+        const amount = earnedMap.get(key) || 0;
+        if (payments.has(key)) {
+          paidTotal += amount;
+        } else {
+          openTotal += amount;
+        }
+      }
+
+      const row = document.createElement("tr");
+
+      const nameCell = document.createElement("th");
+      nameCell.className = "learner-name";
+      nameCell.scope = "row";
+      nameCell.textContent = learner.display_name || learner.id;
+
+      const openCell = document.createElement("td");
+      openCell.className = "total-cell total-open";
+      openCell.textContent = formatAriary(openTotal);
+
+      const paidCell = document.createElement("td");
+      paidCell.className = "total-cell muted";
+      paidCell.textContent = formatAriary(paidTotal);
+
+      row.append(nameCell, openCell, paidCell);
+
+      for (const lesson of visibleLessons) {
+        const key = paymentKey(learner.id, lesson.id);
+        const isPaid = payments.has(key);
+        const amount = earnedMap.get(key) || 0;
+        const completed = hasCompletedMap.has(key);
+
+        const cell = document.createElement("td");
+        cell.className = "payment-cell";
+
+        const wrap = document.createElement("div");
+        wrap.className = "payment-wrap";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = isPaid;
+        checkbox.disabled = savingPayments.has(key);
+        checkbox.setAttribute(
+          "aria-label",
+          `Bezahlt: ${lesson.title} für ${learner.display_name || learner.id}`
+        );
+        checkbox.addEventListener("change", () => {
+          void togglePayment(learner, lesson, checkbox);
+        });
+
+        const amountLabel = document.createElement("span");
+        amountLabel.className =
+          "amount-badge " + (isPaid ? "amount-paid" : "");
+        amountLabel.textContent = completed ? formatAriary(amount) : "—";
+
+        wrap.append(checkbox, amountLabel);
+        cell.appendChild(wrap);
+        row.appendChild(cell);
+      }
+
+      tbody.appendChild(row);
+    }
+
+    table.append(thead, tbody);
+    wrapper.appendChild(table);
+    container.appendChild(wrapper);
+  }
+
+  async function togglePayment(learner, lesson, checkbox) {
+    const key = paymentKey(learner.id, lesson.id);
+    const shouldMarkPaid = checkbox.checked;
+    const previousPayment = payments.get(key) || null;
+
+    savingPayments.add(key);
+    checkbox.disabled = true;
+    setStatus(
+      "payment-message",
+      `${shouldMarkPaid ? "Markiere als bezahlt" : "Entferne Bezahlstatus"}: ` +
+      `${lesson.title} → ${learner.display_name || learner.id} …`
+    );
+
+    try {
+      if (shouldMarkPaid) {
+        const payload = {
+          learner_id: learner.id,
+          lesson_id: lesson.id,
+          paid_by: currentUser.id,
+          paid_at: new Date().toISOString()
+        };
+
+        const { error } = await supabaseClient
+          .from("learn_lesson_payments")
+          .insert(payload);
+
+        if (error && error.code !== "23505") throw error;
+        payments.set(key, payload);
+      } else {
+        const { error } = await supabaseClient
+          .from("learn_lesson_payments")
+          .delete()
+          .eq("learner_id", learner.id)
+          .eq("lesson_id", lesson.id);
+
+        if (error) throw error;
+        payments.delete(key);
+      }
+
+      renderPaymentMatrix();
+      setStatus(
+        "payment-message",
+        shouldMarkPaid
+          ? `„${lesson.title}“ für ${learner.display_name || "Lerner"} als bezahlt markiert.`
+          : `Bezahlstatus für „${lesson.title}“ → ${learner.display_name || "Lerner"} entfernt.`
+      );
+    } catch (error) {
+      console.error("Could not update payment status:", error);
+      if (previousPayment) {
+        payments.set(key, previousPayment);
+      } else {
+        payments.delete(key);
+      }
+      checkbox.checked = Boolean(previousPayment);
+      setStatus("payment-message", error.message || String(error), true);
+    } finally {
+      savingPayments.delete(key);
+      checkbox.disabled = false;
+    }
+  }
+
+  $("login-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    setStatus("login-message", "Anmeldung läuft …");
+
+    try {
+      await signIn($("access-code").value);
+      setStatus("login-message", "");
+    } catch (error) {
+      console.error(error);
+      setStatus(
+        "login-message",
+        error.message || "Anmeldung fehlgeschlagen.",
+        true
+      );
+    }
+  });
+
+  $("refresh-button").addEventListener("click", loadData);
+  $("search-input").addEventListener("input", renderPaymentMatrix);
+
+  $("logout-button").addEventListener("click", async () => {
+    await supabaseClient.auth.signOut();
+    location.reload();
+  });
+
+  async function restoreSession() {
+    const { data, error } = await supabaseClient.auth.getSession();
+    if (error || !data.session?.user) return;
+
+    try {
+      await enterAdmin(data.session.user);
+    } catch (adminError) {
+      console.error(adminError);
+      await supabaseClient.auth.signOut();
+      setStatus(
+        "login-message",
+        adminError.message || "Adminzugriff nicht möglich.",
+        true
+      );
+    }
+  }
+
+  restoreSession();
+</script>
+</body>
+</html>
