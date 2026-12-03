@@ -13,8 +13,15 @@ const RECORDING_BUCKET = "learn-recordings";
 const TTS_BUCKET = "learn-tts";
 
 const PRACTICE_RECORDING_LIMIT_MS = 20_000;
-const WORD_CHECK_LIMIT_MS = 2_000;
-const TEST_RECORDING_LIMIT_MS = 4_000;
+const WORD_CHECK_FALLBACK_LIMIT_MS = 2_000;
+const TEST_FALLBACK_LIMIT_MS = 4_000;
+const TTS_DURATION_FACTOR = 1.2;
+const WORD_CHECK_BUFFER_MS = 1_000;
+const TEST_BUFFER_MS = 2_500;
+const WORD_CHECK_MIN_LIMIT_MS = 2_000;
+const TEST_MIN_LIMIT_MS = 3_500;
+const TTS_METADATA_WAIT_MS = 600;
+
 const RECORDING_CHUNK_MS = 100;
 const RECORDING_CHUNK_GRACE_MS = 250;
 const MAX_TEST_STARTS = 5;
@@ -42,6 +49,7 @@ let recordingStartedAt = null;
 let recordingStartedMonotonic = null;
 let recordingMode = null;
 let recordingItem = null;
+let recordingTimeLimitMs = null;
 let recordingDeadlineTimer = null;
 let countdownTimer = null;
 let wordCheckStartedAt = null;
@@ -54,6 +62,9 @@ let paidLessonIds = new Set();
 let lastRecordingUrl = null;
 let completedAriaryByLesson = new Map();
 let totalCompletedAriary = 0;
+
+const ttsDurationCache = new Map();
+const ttsDurationPromises = new Map();
 
 let testRunState = null;
 let testEligibility = {
@@ -854,6 +865,90 @@ function getTtsUrl(path) {
   return supabaseClient.storage.from(TTS_BUCKET).getPublicUrl(path).data.publicUrl;
 }
 
+function preloadTtsDuration(item) {
+  const path = item?.tts_audio_path;
+  if (!path) return Promise.resolve(null);
+  if (ttsDurationCache.has(path)) {
+    return Promise.resolve(ttsDurationCache.get(path));
+  }
+  if (ttsDurationPromises.has(path)) {
+    return ttsDurationPromises.get(path);
+  }
+
+  const url = getTtsUrl(path);
+  if (!url) return Promise.resolve(null);
+
+  const promise = new Promise(resolve => {
+    const audio = new Audio();
+    audio.preload = "metadata";
+    let settled = false;
+
+    const cleanup = (result, abortLoad = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timerId);
+      audio.removeEventListener("loadedmetadata", onMetadata);
+      audio.removeEventListener("error", onError);
+      if (abortLoad) {
+        audio.removeAttribute("src");
+        try {
+          audio.load();
+        } catch {
+          // ignore
+        }
+      }
+      ttsDurationPromises.delete(path);
+      if (result !== null) {
+        ttsDurationCache.set(path, result);
+      }
+      resolve(result);
+    };
+
+    const onMetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        cleanup(Math.round(audio.duration * 1000));
+      } else {
+        cleanup(null, true);
+      }
+    };
+
+    const onError = () => {
+      cleanup(null, true);
+    };
+
+    const timerId = window.setTimeout(() => cleanup(null, true), 5000);
+    audio.addEventListener("loadedmetadata", onMetadata, { once: true });
+    audio.addEventListener("error", onError, { once: true });
+    audio.src = url;
+    audio.load();
+  });
+
+  ttsDurationPromises.set(path, promise);
+  return promise;
+}
+
+async function waitForTtsDuration(item, maxWaitMs = TTS_METADATA_WAIT_MS) {
+  const path = item?.tts_audio_path;
+  if (!path) return null;
+  if (ttsDurationCache.has(path)) {
+    return ttsDurationCache.get(path);
+  }
+
+  const preloadPromise = preloadTtsDuration(item);
+  let timeoutId = null;
+
+  try {
+    return await Promise.race([
+      preloadPromise,
+      new Promise(resolve => {
+        timeoutId = window.setTimeout(() => resolve(null), maxWaitMs);
+      })
+    ]);
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
+}
+
 function renderItem({ keepMessage = false } = {}) {
   const item = currentItem();
 
@@ -888,6 +983,10 @@ function renderItem({ keepMessage = false } = {}) {
     $("skip-button").disabled = true;
     renderProgress();
     return;
+  }
+
+  if (item.tts_audio_path) {
+    void preloadTtsDuration(item);
   }
 
   $("prompt").textContent = item.prompt_mg;
@@ -979,6 +1078,19 @@ async function playTts() {
   player.classList.remove("hidden");
   usedAudioForCurrentItem = true;
 
+  player.addEventListener("loadedmetadata", () => {
+    if (
+      Number.isFinite(player.duration) &&
+      player.duration > 0 &&
+      !ttsDurationCache.has(item.tts_audio_path)
+    ) {
+      ttsDurationCache.set(
+        item.tts_audio_path,
+        Math.round(player.duration * 1000)
+      );
+    }
+  }, { once: true });
+
   await logEvent("tts_played", item);
   try {
     await player.play();
@@ -995,11 +1107,29 @@ function chooseRecorderMimeType() {
   ) || "";
 }
 
-function getRecordingLimitMs(mode) {
-  if (mode === "word_check") return WORD_CHECK_LIMIT_MS;
-  if (mode === "test") return TEST_RECORDING_LIMIT_MS;
+function getRecordingLimitMs(mode, item = null) {
   if (mode === "practice") return PRACTICE_RECORDING_LIMIT_MS;
-  return null;
+  if (mode !== "word_check" && mode !== "test") return null;
+
+  const path = item?.tts_audio_path;
+  const durationMs = path && ttsDurationCache.has(path)
+    ? ttsDurationCache.get(path)
+    : null;
+  const hasDuration = Number.isFinite(durationMs) && durationMs > 0;
+
+  if (mode === "word_check") {
+    if (!hasDuration) return WORD_CHECK_FALLBACK_LIMIT_MS;
+    const calculated =
+      Math.round((durationMs * TTS_DURATION_FACTOR + WORD_CHECK_BUFFER_MS) / 100) *
+      100;
+    return Math.max(WORD_CHECK_MIN_LIMIT_MS, calculated);
+  }
+
+  if (!hasDuration) return TEST_FALLBACK_LIMIT_MS;
+  const calculated =
+    Math.round((durationMs * TTS_DURATION_FACTOR + TEST_BUFFER_MS) / 100) *
+    100;
+  return Math.max(TEST_MIN_LIMIT_MS, calculated);
 }
 
 async function requestAudioStream() {
@@ -1029,6 +1159,7 @@ function configureRecorder(stream, mode, item) {
   recordingChunks = [];
   recordingMode = mode;
   recordingItem = item;
+  recordingTimeLimitMs = getRecordingLimitMs(mode, item);
   recordingStartedAt = null;
   recordingStartedMonotonic = null;
   manualStop = false;
@@ -1040,7 +1171,7 @@ function configureRecorder(stream, mode, item) {
 
   recorder.addEventListener("dataavailable", event => {
     if (!event.data?.size) return;
-    const limitMs = getRecordingLimitMs(recordingMode);
+    const limitMs = recordingTimeLimitMs;
     const elapsedMs = recordingStartedMonotonic === null
       ? 0
       : performance.now() - recordingStartedMonotonic;
@@ -1064,6 +1195,7 @@ function configureRecorder(stream, mode, item) {
       mediaRecorder = null;
       recordingMode = null;
       recordingItem = null;
+      recordingTimeLimitMs = null;
       recordingStartedAt = null;
       recordingStartedMonotonic = null;
       wordCheckArmed = false;
@@ -1102,7 +1234,7 @@ async function startPracticeRecording() {
     configureRecorder(stream, "practice", item);
     mediaRecorder.addEventListener(
       "start",
-      () => onPracticeRecorderStarted(item),
+      () => onPracticeRecorderStarted(item, recordingTimeLimitMs),
       { once: true }
     );
     mediaRecorder.start(RECORDING_CHUNK_MS);
@@ -1115,7 +1247,7 @@ async function startPracticeRecording() {
   }
 }
 
-function onPracticeRecorderStarted(item) {
+function onPracticeRecorderStarted(item, limitMs) {
   $("record-button").classList.add("hidden");
   $("word-check-button").classList.add("hidden");
   $("stop-button").classList.remove("hidden");
@@ -1124,7 +1256,7 @@ function onPracticeRecorderStarted(item) {
 
   logEvent("recording_started", item, {
     mode: "practice",
-    timeLimitMs: PRACTICE_RECORDING_LIMIT_MS
+    timeLimitMs: limitMs
   });
 
   recordingDeadlineTimer = window.setTimeout(() => {
@@ -1132,7 +1264,7 @@ function onPracticeRecorderStarted(item) {
       manualStop = false;
       mediaRecorder.stop();
     }
-  }, PRACTICE_RECORDING_LIMIT_MS);
+  }, limitMs);
 }
 
 function armWordCheck() {
@@ -1169,11 +1301,15 @@ async function startWordCheckRecording() {
   setBusy(true);
   showMessage("Manomana ny mikrô …");
   try {
-    const stream = await requestAudioStream();
+    const [stream] = await Promise.all([
+      requestAudioStream(),
+      waitForTtsDuration(item)
+    ]);
     configureRecorder(stream, "word_check", item);
+    const limitMs = recordingTimeLimitMs;
     mediaRecorder.addEventListener(
       "start",
-      () => onWordCheckRecorderStarted(item),
+      () => onWordCheckRecorderStarted(item, limitMs),
       { once: true }
     );
     mediaRecorder.start(RECORDING_CHUNK_MS);
@@ -1187,17 +1323,17 @@ async function startWordCheckRecording() {
   }
 }
 
-function onWordCheckRecorderStarted(item) {
+function onWordCheckRecorderStarted(item, limitMs) {
   wordCheckStartedAt = performance.now();
-  wordCheckDeadline = wordCheckStartedAt + WORD_CHECK_LIMIT_MS;
+  wordCheckDeadline = wordCheckStartedAt + limitMs;
   promptShownAt = Date.now();
 
   $("prompt").textContent = item.prompt_mg;
   $("timer-panel").classList.remove("hidden");
-  $("timer-countdown").textContent = (WORD_CHECK_LIMIT_MS / 1000).toFixed(1);
+  $("timer-countdown").textContent = (limitMs / 1000).toFixed(1);
   $("timer-label").textContent = "Mandeha ny fitsapana teny";
   $("timer-help").textContent =
-    `Lazao amin'ny teny alemà. Mifarana afaka ${WORD_CHECK_LIMIT_MS / 1000} segondra.`;
+    `Lazao amin'ny teny alemà. Mifarana afaka ${(limitMs / 1000).toFixed(1)} segondra.`;
 
   $("record-button").classList.add("hidden");
   $("word-check-button").classList.add("hidden");
@@ -1210,7 +1346,7 @@ function onWordCheckRecorderStarted(item) {
   $("stop-button").disabled = false;
   showMessage("Mandeha ny fandraisam-peo …");
 
-  logEvent("word_check_started", item, { timeLimitMs: WORD_CHECK_LIMIT_MS });
+  logEvent("word_check_started", item, { timeLimitMs: limitMs });
   startCountdownTimer();
 
   recordingDeadlineTimer = window.setTimeout(() => {
@@ -1218,20 +1354,20 @@ function onWordCheckRecorderStarted(item) {
       manualStop = false;
       mediaRecorder.stop();
     }
-  }, WORD_CHECK_LIMIT_MS);
+  }, limitMs);
 }
 
-function onTestRecorderStarted(item) {
+function onTestRecorderStarted(item, limitMs) {
   promptShownAt = Date.now();
   wordCheckStartedAt = performance.now();
-  wordCheckDeadline = wordCheckStartedAt + TEST_RECORDING_LIMIT_MS;
+  wordCheckDeadline = wordCheckStartedAt + limitMs;
 
   $("timer-panel").classList.remove("hidden");
-  $("timer-countdown").textContent = (TEST_RECORDING_LIMIT_MS / 1000).toFixed(1);
+  $("timer-countdown").textContent = (limitMs / 1000).toFixed(1);
   $("timer-label").textContent =
     `Teny ${testRunState.index + 1} amin'ny ${testRunState.queue.length}`;
   $("timer-help").textContent =
-    `Lazao amin'ny teny alemà. Mifarana afaka ${TEST_RECORDING_LIMIT_MS / 1000} segondra.`;
+    `Lazao amin'ny teny alemà. Mifarana afaka ${(limitMs / 1000).toFixed(1)} segondra.`;
 
   $("record-button").classList.add("hidden");
   $("stop-button").classList.remove("hidden");
@@ -1241,7 +1377,7 @@ function onTestRecorderStarted(item) {
   logEvent("recording_started", item, {
     mode: "test",
     testRunId: testRunState.id,
-    timeLimitMs: TEST_RECORDING_LIMIT_MS
+    timeLimitMs: limitMs
   });
 
   startCountdownTimer();
@@ -1250,7 +1386,7 @@ function onTestRecorderStarted(item) {
       manualStop = false;
       mediaRecorder.stop();
     }
-  }, TEST_RECORDING_LIMIT_MS);
+  }, limitMs);
 }
 
 function startCountdownTimer() {
@@ -1277,11 +1413,15 @@ async function startTestRecording() {
   try {
     setBusy(true);
     showMessage("Manomana ny mikrô …");
-    const stream = await requestAudioStream();
+    const [stream] = await Promise.all([
+      requestAudioStream(),
+      waitForTtsDuration(item)
+    ]);
     configureRecorder(stream, "test", item);
+    const limitMs = recordingTimeLimitMs;
     mediaRecorder.addEventListener(
       "start",
-      () => onTestRecorderStarted(item),
+      () => onTestRecorderStarted(item, limitMs),
       { once: true }
     );
     mediaRecorder.start(RECORDING_CHUNK_MS);
@@ -1354,7 +1494,7 @@ async function finishRecording() {
   const item = recordingItem;
   const startedAt = recordingStartedAt;
   const promptTime = promptShownAt;
-  const timeLimitMs = getRecordingLimitMs(mode);
+  const timeLimitMs = recordingTimeLimitMs;
   const testRunId = mode === "test" ? testRunState?.id || null : null;
   const endReason = manualStop ? "manual" : "deadline";
 
@@ -1372,6 +1512,7 @@ async function finishRecording() {
 
   if (!item || !mediaRecorder) {
     wordCheckArmed = false;
+    recordingTimeLimitMs = null;
     hideAnalysisModal();
     resetRecordingUi();
     setBusy(false);
@@ -1386,6 +1527,7 @@ async function finishRecording() {
   mediaRecorder = null;
   recordingMode = null;
   recordingItem = null;
+  recordingTimeLimitMs = null;
   recordingStartedAt = null;
   recordingStartedMonotonic = null;
 
@@ -2449,6 +2591,14 @@ async function resetAllTestsByAdmin() {
 
   setBusy(true);
   showMessage("Averina amin'ny voalohany ny fitsapana …");
+
+  const { data: userData, error: userError } = await supabaseClient.auth.getUser();
+  if (userError || userData?.user?.id !== currentUser?.id) {
+    setBusy(false);
+    showMessage("Avereno sokafana ny pejy ary midira indray aloha.", true);
+    return;
+  }
+
   const { error } = await supabaseClient.rpc("reset_my_tests");
 
   if (error) {
