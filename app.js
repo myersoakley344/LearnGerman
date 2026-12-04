@@ -1494,7 +1494,9 @@ async function finishRecording() {
   const item = recordingItem;
   const startedAt = recordingStartedAt;
   const promptTime = promptShownAt;
-  const timeLimitMs = recordingTimeLimitMs;
+  const timeLimitMs = recordingTimeLimitMs !== null
+    ? Math.round(recordingTimeLimitMs)
+    : null;
   const testRunId = mode === "test" ? testRunState?.id || null : null;
   const endReason = manualStop ? "manual" : "deadline";
 
@@ -1509,6 +1511,7 @@ async function finishRecording() {
       Math.max(0, performance.now() - wordCheckStartedAt)
     );
   }
+  durationMs = Math.round(durationMs);
 
   if (!item || !mediaRecorder) {
     wordCheckArmed = false;
