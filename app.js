@@ -2244,19 +2244,25 @@ async function getNextAttemptNumber(itemId, mode) {
 async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
   const isTranscriptTask = task === "transcription";
 
-  const prompt = isTranscriptTask
-    ? "Höre das Audio an und transkribiere ausschließlich die tatsächlich " +
-      "gesprochenen deutschen Wörter. Verwende keinen Kontext und rate " +
-      "nicht anhand eines möglichen Zielworts. Wenn keine verständliche " +
-      "Sprache zu hören ist, gib einen leeren String zurück. Antworte " +
-      "ausschließlich als JSON mit dem Feld heard_text, ohne Erklärung " +
-      "und ohne Markdown."
-    : "Höre das Audio an und rekonstruiere ausschließlich die tatsächlich " +
-      "gehörte Lautfolge in breiter IPA-Notation. Verwende keinen Kontext, " +
-      "kein Zielwort und keine Vermutung darüber, was gemeint sein könnte. " +
-      "Wenn keine verständliche Sprache zu hören ist, gib einen leeren " +
-      "String zurück. Antworte ausschließlich als JSON mit dem Feld ipa, " +
-      "ohne Erklärung und ohne Markdown.";
+ const prompt = isTranscriptTask
+    ? "Die Aufnahme stammt von einem Deutschlernenden und enthält ein " +
+      "deutsches Wort, eine Wortfolge oder einen ganzen (auch komplexen) " +
+      "deutschen Satz. Konzentriere dich auf die Hauptstimme im " +
+      "Vordergrund und transkribiere das gesprochene Deutsch vollständig " +
+      "und wörtlich, so gut du es anhand des Gehörten erkennen kannst " +
+      "(auch sehr kurze Einsilber oder mit deutlichem Akzent). Ignoriere " +
+      "Hintergrundgeräusche und leise Hintergrundstimmen. Nur wenn im " +
+      "Vordergrund überhaupt keine Sprache zu hören ist, gib einen leeren " +
+      "String zurück. Antworte ausschließlich als JSON mit dem Feld " +
+      "heard_text, ohne Erklärung und ohne Markdown."
+    : "Höre das Audio an, konzentriere dich auf die Hauptstimme im " +
+      "Vordergrund und rekonstruiere ausschließlich die dort tatsächlich " +
+      "gehörte Lautfolge in breiter IPA-Notation. Ignoriere " +
+      "Hintergrundgeräusche und leise Hintergrundstimmen. Verwende keinen " +
+      "Kontext, kein Zielwort und keine Vermutung darüber, was gemeint " +
+      "sein könnte. Wenn im Vordergrund keine verständliche Sprache zu " +
+      "hören ist, gib einen leeren String zurück. Antworte ausschließlich " +
+      "als JSON mit dem Feld ipa, ohne Erklärung und ohne Markdown.";
 
   const response = await fetch(PRONUNCIATION_ENDPOINT, {
     method: "POST",
