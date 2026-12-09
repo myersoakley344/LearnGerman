@@ -11,6 +11,7 @@ const FEEDBACK_MODEL = "openai/gpt-6-luna";
 
 const RECORDING_BUCKET = "learn-recordings";
 const TTS_BUCKET = "learn-tts";
+const API_KEY_STORAGE_KEY = "learngerman_nanogpt_api_key";
 
 const PRACTICE_RECORDING_LIMIT_MS = 20_000;
 const WORD_CHECK_FALLBACK_LIMIT_MS = 2_000;
@@ -78,6 +79,47 @@ let testEligibility = {
 };
 
 const $ = id => document.getElementById(id);
+
+function saveStoredApiKey(userId, apiKey) {
+  if (!userId || !apiKey) return;
+  try {
+    window.localStorage.setItem(
+      API_KEY_STORAGE_KEY,
+      JSON.stringify({ userId, apiKey })
+    );
+  } catch (error) {
+    console.warn("Could not persist API key:", error);
+  }
+}
+
+function loadStoredApiKey(userId) {
+  if (!userId) return null;
+  try {
+    const raw = window.localStorage.getItem(API_KEY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      parsed.userId === userId &&
+      typeof parsed.apiKey === "string" &&
+      parsed.apiKey.trim()
+    ) {
+      return parsed.apiKey.trim();
+    }
+    return null;
+  } catch (error) {
+    console.warn("Could not read persisted API key:", error);
+    return null;
+  }
+}
+
+function clearStoredApiKey() {
+  try {
+    window.localStorage.removeItem(API_KEY_STORAGE_KEY);
+  } catch (error) {
+    console.warn("Could not clear persisted API key:", error);
+  }
+}
 
 function showMessage(text, isError = false) {
   const el = $("app-message");
@@ -2660,6 +2702,7 @@ $("login-form").addEventListener("submit", async event => {
   event.preventDefault();
   $("login-message").textContent = "Manamarina ny fidirana …";
   currentApiKey = null;
+  clearStoredApiKey();
 
   let parsed;
   try {
@@ -2683,12 +2726,14 @@ $("login-form").addEventListener("submit", async event => {
   }
 
   currentApiKey = apiKey;
+  saveStoredApiKey(data.user.id, apiKey);
   try {
     await enterApp(data.user);
     $("login-message").textContent = "";
   } catch (profileError) {
     console.error(profileError);
     currentApiKey = null;
+    clearStoredApiKey();
     await supabaseClient.auth.signOut();
     $("login-message").textContent =
       profileError.message || "Tsy voaray ny kaonty.";
@@ -2752,17 +2797,34 @@ $("skip-button").addEventListener("click", async () => {
 
 $("logout-button").addEventListener("click", async () => {
   currentApiKey = null;
+  clearStoredApiKey();
   await supabaseClient.auth.signOut();
   location.reload();
 });
 
 async function restoreSession() {
   const { data, error } = await supabaseClient.auth.getSession();
-  if (error || !data.session?.user) return;
+  if (error || !data.session?.user) {
+    currentApiKey = null;
+    clearStoredApiKey();
+    return;
+  }
+
+  const storedApiKey = loadStoredApiKey(data.session.user.id);
+  if (!storedApiKey) {
+    currentApiKey = null;
+    clearStoredApiKey();
+    await supabaseClient.auth.signOut();
+    return;
+  }
+
+  currentApiKey = storedApiKey;
   try {
     await enterApp(data.session.user);
   } catch (profileError) {
     console.error(profileError);
+    currentApiKey = null;
+    clearStoredApiKey();
     await supabaseClient.auth.signOut();
   }
 }
