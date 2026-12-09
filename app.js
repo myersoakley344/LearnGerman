@@ -2244,7 +2244,7 @@ async function getNextAttemptNumber(itemId, mode) {
 async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
   const isTranscriptTask = task === "transcription";
 
- const prompt = isTranscriptTask
+  const prompt = isTranscriptTask
     ? "Die Aufnahme stammt von einem Deutschlernenden und enthält ein " +
       "deutsches Wort, eine Wortfolge oder einen ganzen (auch komplexen) " +
       "deutschen Satz. Konzentriere dich auf die Hauptstimme im " +
@@ -2255,14 +2255,16 @@ async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
       "Vordergrund überhaupt keine Sprache zu hören ist, gib einen leeren " +
       "String zurück. Antworte ausschließlich als JSON mit dem Feld " +
       "heard_text, ohne Erklärung und ohne Markdown."
-    : "Höre das Audio an, konzentriere dich auf die Hauptstimme im " +
-      "Vordergrund und rekonstruiere ausschließlich die dort tatsächlich " +
-      "gehörte Lautfolge in breiter IPA-Notation. Ignoriere " +
-      "Hintergrundgeräusche und leise Hintergrundstimmen. Verwende keinen " +
-      "Kontext, kein Zielwort und keine Vermutung darüber, was gemeint " +
-      "sein könnte. Wenn im Vordergrund keine verständliche Sprache zu " +
-      "hören ist, gib einen leeren String zurück. Antworte ausschließlich " +
-      "als JSON mit dem Feld ipa, ohne Erklärung und ohne Markdown.";
+    : "Listen to the foreground voice of a German learner speaking a " +
+      "German word or sentence. Write its actually heard pronunciation in " +
+      "broad IPA using Standard German pronunciation conventions " +
+      "(Hochdeutsch) and genuine Unicode IPA symbols (never ordinary " +
+      "spelling). Preserve actual pronunciation errors or non-native " +
+      "sounds as heard instead of correcting them to a guessed target " +
+      "word, and ignore quiet background voices or noise. If no " +
+      "intelligible speech is audible in the foreground, return an empty " +
+      "string. Respond solely as JSON with the field ipa, with no " +
+      "slashes, explanation, or markdown.";
 
   const response = await fetch(PRONUNCIATION_ENDPOINT, {
     method: "POST",
