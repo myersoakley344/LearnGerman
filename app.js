@@ -2440,12 +2440,20 @@ async function callAudioOnlyTask({ apiKey, wavBlob, task }) {
 }
 
 async function comparePronunciationWithLuna({ apiKey, target, ipa }) {
-  const prompt =
-    "Prüfe, ob die angegebene IPA-Lautfolge eine akzeptable Aussprache " +
-    "des deutschen Zielworts oder Zielsatzes darstellt. Du erhältst kein " +
-    "Audio. Bewerte nur die Lautfolge, nicht die vermutete Absicht des " +
-    "Lerners. Akzeptiere normale Akzentvariation, aber nicht deutlich " +
-    "falsche, ausgelassene oder hinzugefügte Laute. " +
+    const prompt =
+    "Prüfe, ob die angegebene IPA-Lautfolge eine gut verständliche und " +
+    "akzeptable Aussprache eines Deutschlernenden für das deutsche Zielwort " +
+    "oder den Zielsatz darstellt. Du erhältst kein Audio. Bewerte nur die " +
+    "Lautfolge, nicht die vermutete Absicht. " +
+    "Akzeptiere dabei: (1) reine IPA-Notationsdetails wie fehlende oder " +
+    "anders gesetzte Betonungszeichen, Glottisschläge, Aspirationszeichen " +
+    "oder Silbengrenzen; (2) übliche deutsche Auslautverhärtung und " +
+    "natürliche Verschleifungen in Sätzen; (3) leichten, gut verständlichen " +
+    "Fremdakzent, z. B. ein gerolltes Zungenspitzen-R statt Zäpfchen-R. " +
+    "Lehne dagegen ab: deutlich falsche Vokale oder Umlaute, klar zu kurze " +
+    "oder zu lange betonte Vokale, verwechselte Konsonanten (z. B. beim " +
+    "ch-Laut, z oder fehlendem h am Wortanfang) sowie ausgelassene oder " +
+    "hinzugefügte Laute, Endungen oder Wörter. " +
     `Zielwort oder Zielsatz: ${JSON.stringify(target)}. ` +
     `Unabhängig rekonstruierte Lautfolge (IPA): ${JSON.stringify(ipa)}. ` +
     "Antworte ausschließlich als JSON mit dem booleschen Feld " +
