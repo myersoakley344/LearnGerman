@@ -2294,15 +2294,18 @@ async function getNextAttemptNumber(itemId, mode) {
 async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
   const isTranscriptTask = task === "transcription";
 
-  const prompt = isTranscriptTask
+    const prompt = isTranscriptTask
     ? "Die Aufnahme stammt von einem Deutschlernenden und enthält ein " +
       "deutsches Wort, eine Wortfolge oder einen ganzen (auch komplexen) " +
       "deutschen Satz. Konzentriere dich auf die Hauptstimme im " +
-      "Vordergrund und transkribiere das gesprochene Deutsch vollständig " +
-      "in normaler deutscher Rechtschreibung (nur tatsächlich existierende " +
-      "deutsche Wörter, auch sehr kurze Einsilber). Ignoriere " +
-      "Hintergrundgeräusche, Tippen, Atemlaute und leise " +
-      "Hintergrundstimmen. Nur wenn im Vordergrund überhaupt keine " +
+      "Vordergrund und versuche so gut es irgendwie geht, das Gehörte " +
+      "vollständig auf korrektes, tatsächlich existierendes Deutsch " +
+      "(normale deutsche Rechtschreibung, keine erfundenen Wortformen " +
+      "oder Tippfehler) abzubilden. Wenn die Aussprache stark akzentuiert " +
+      "oder etwas undeutlich ist, darfst du ruhig die wahrscheinlichsten " +
+      "deutschen Wörter erraten bzw. sinnvoll ergänzen (auch sehr kurze " +
+      "Einsilber). Ignoriere Hintergrundgeräusche, Tippen, Atemlaute und " +
+      "leise Hintergrundstimmen. Nur wenn im Vordergrund überhaupt keine " +
       "Sprache zu hören ist, gib einen leeren String zurück. Antworte " +
       "ausschließlich als JSON mit dem Feld heard_text, ohne Erklärung " +
       "und ohne Markdown."
@@ -2316,7 +2319,7 @@ async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
       "intelligible speech is audible in the foreground, return an empty " +
       "string. Respond solely as JSON with the field ipa, with no " +
       "slashes, explanation, or markdown.";
-
+  
   const response = await fetch(PRONUNCIATION_ENDPOINT, {
     method: "POST",
     headers: {
