@@ -1966,10 +1966,13 @@ async function evaluateRecording({
     transcriptSucceeded &&
     normalizeWord(heardText) === normalizeWord(item.target_de);
 
+  const shouldCompareWithLuna =
+    transcriptSucceeded && ipaSucceeded && (recognized || Boolean(ipa));
+
   let comparison = null;
   let comparisonError = null;
 
-  if (recognized && ipaSucceeded) {
+  if (shouldCompareWithLuna) {
     showAnalysisLoading("Ampitahaina amin'ny teny kendrena ny fanononana …");
     try {
       comparison = await comparePronunciationWithLuna({
@@ -1991,17 +1994,21 @@ async function evaluateRecording({
   if (!transcriptSucceeded) {
     evaluationStatus = "error";
     errors.push(`Transcript: ${errorText(transcriptResult.reason)}`);
-  } else if (!recognized) {
-    finalScore = 0;
-  } else if (!ipaSucceeded) {
+  } else if (recognized && !ipaSucceeded) {
     evaluationStatus = "error";
     errors.push(`IPA: ${errorText(ipaResult.reason)}`);
-  } else if (comparisonError) {
+  } else if (shouldCompareWithLuna && comparisonError) {
     evaluationStatus = "error";
     errors.push(`Luna comparison: ${errorText(comparisonError)}`);
-  } else if (comparison) {
+  } else if (shouldCompareWithLuna && comparison) {
     phonemeScore = comparison.match ? 1 : 0;
-    finalScore = comparison.match ? 1 : 0.75;
+    if (recognized) {
+      finalScore = comparison.match ? 1 : 0.75;
+    } else {
+      finalScore = comparison.match ? 1 : 0;
+    }
+  } else {
+    finalScore = 0;
   }
 
   if (!uploadSucceeded) {
@@ -2046,7 +2053,7 @@ async function evaluateRecording({
     model_name: modelName,
     model_version:
       "audio-only transcript + audio-only IPA; " +
-      "Luna text comparison; full-audio-wav=v1"
+      "Luna text comparison (with IPA fallback); full-audio-wav=v1"
   };
 
   const { data: attemptData, error: attemptInsertError } = await supabaseClient
@@ -2131,11 +2138,11 @@ async function evaluateRecording({
         )
       : null;
 
-    const needsComparison = recognized;
     const hasTechnicalError =
       Boolean(attemptInsertError) ||
       !transcriptSucceeded ||
-      (needsComparison && (!ipaSucceeded || !comparison)) ||
+      (recognized && !ipaSucceeded) ||
+      (shouldCompareWithLuna && !comparison) ||
       evaluationStatus !== "complete" ||
       finalScore === null;
 
@@ -2178,7 +2185,8 @@ async function evaluateRecording({
     hasError:
       Boolean(attemptInsertError) ||
       !transcriptSucceeded ||
-      (recognized && (!ipaSucceeded || !comparison)) ||
+      (recognized && !ipaSucceeded) ||
+      (shouldCompareWithLuna && !comparison) ||
       errors.some(message => message.startsWith("Audio-Upload:")),
     mode,
     feedbackText
@@ -2291,12 +2299,13 @@ async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
       "deutsches Wort, eine Wortfolge oder einen ganzen (auch komplexen) " +
       "deutschen Satz. Konzentriere dich auf die Hauptstimme im " +
       "Vordergrund und transkribiere das gesprochene Deutsch vollständig " +
-      "und wörtlich, so gut du es anhand des Gehörten erkennen kannst " +
-      "(auch sehr kurze Einsilber oder mit deutlichem Akzent). Ignoriere " +
-      "Hintergrundgeräusche und leise Hintergrundstimmen. Nur wenn im " +
-      "Vordergrund überhaupt keine Sprache zu hören ist, gib einen leeren " +
-      "String zurück. Antworte ausschließlich als JSON mit dem Feld " +
-      "heard_text, ohne Erklärung und ohne Markdown."
+      "in normaler deutscher Rechtschreibung (nur tatsächlich existierende " +
+      "deutsche Wörter, auch sehr kurze Einsilber). Ignoriere " +
+      "Hintergrundgeräusche, Tippen, Atemlaute und leise " +
+      "Hintergrundstimmen. Nur wenn im Vordergrund überhaupt keine " +
+      "Sprache zu hören ist, gib einen leeren String zurück. Antworte " +
+      "ausschließlich als JSON mit dem Feld heard_text, ohne Erklärung " +
+      "und ohne Markdown."
     : "Listen to the foreground voice of a German learner speaking a " +
       "German word or sentence. Write its actually heard pronunciation in " +
       "broad IPA using Standard German pronunciation conventions " +
@@ -2318,6 +2327,7 @@ async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
     body: JSON.stringify({
       model,
       stream: false,
+      temperature: 0,
       reasoning_effort: "low",
       max_tokens: 1024,
       messages: [
@@ -2452,6 +2462,7 @@ async function comparePronunciationWithLuna({ apiKey, target, ipa }) {
     body: JSON.stringify({
       model: FEEDBACK_MODEL,
       stream: false,
+      temperature: 0,
       max_tokens: 1024,
       messages: [{ role: "user", content: prompt }]
     })
@@ -2543,12 +2554,15 @@ function buildEvaluationNodes({
     fragment.appendChild(div);
   };
 
+  const ipaMatched = Boolean(pronunciation?.match);
+  const wordAccepted = Boolean(recognized || ipaMatched);
+
   if (pronunciation) {
     addLine(
       `Feo re: "${pronunciation.heardText || "(tsy misy)"}" — ` +
-      (recognized ? "Voaray tsara ny teny" : "Tsy voaray tsara ny teny")
+      (wordAccepted ? "Voaray tsara ny teny" : "Tsy voaray tsara ny teny")
     );
-    if (recognized !== false && pronunciation.ipa) {
+    if ((recognized !== false || ipaMatched) && pronunciation.ipa) {
       addLine(
         "Fanononana: " +
         (pronunciation.match ? "Ekena" : "Mbola mila fanatsarana")
