@@ -39,16 +39,11 @@
     </header>
 
     <section class="card">
-      <h2>1. Analyze website recordings</h2>
-      <p class="muted">
-        Recordings are fetched from Supabase and analyzed locally in this
-        browser. A usage segment ends after a gap greater than five minutes.
-        Segments below the selected detected-speech threshold remain visible
-        but are not automatically clustered.
-      </p>
+      <h2>Analyze website recordings</h2>
+      <p class="muted">A usage segment starts after a gap of more than 15 minutes between recordings. Segments with less than the selected estimated speech duration are omitted from the results.</p>
       <div class="form-grid">
         <div>
-          <label for="speech-threshold">Minimum speech per segment (seconds)</label>
+          <label for="speech-threshold">Minimum estimated speech per segment (seconds)</label>
           <input id="speech-threshold" type="number" min="1" max="600" value="30">
         </div>
         <div>
@@ -58,25 +53,19 @@
         </div>
       </div>
       <fieldset>
-        <legend>Recording types to include</legend>
+        <legend>Recording types</legend>
         <label class="check"><input type="checkbox" name="mode" value="practice" checked> Practice</label>
         <label class="check"><input type="checkbox" name="mode" value="word_check" checked> Word checks</label>
         <label class="check"><input type="checkbox" name="mode" value="test" checked> Final tests</label>
       </fieldset>
       <details class="model-settings">
         <summary>Speaker model settings</summary>
-        <p class="muted">
-          This ONNX ECAPA-TDNN export expects fixed 1.5-second (24,000 sample)
-          windows of 16 kHz mono float audio. Longer recordings are split into
-          windows and the embeddings are combined. First model download is
-          about 84 MB.
-        </p>
+        <p class="muted">The ONNX ECAPA-TDNN export expects fixed 1.5-second windows (24,000 samples at 16 kHz). Longer recordings are split into windows. The speech-time figure uses an energy-based estimate, not a trained voice activity detector.</p>
         <label for="model-url">ONNX model URL</label>
         <input id="model-url" type="url" value="https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/main/ecapa.onnx">
-        <p class="muted">Verify availability, CORS, license, and browser support in your deployment.</p>
       </details>
       <div class="button-row">
-        <button id="analyze-button" class="primary" type="button">Load and analyze recordings</button>
+        <button id="analyze-button" class="primary" type="button">Analyze recordings</button>
         <button id="refresh-button" class="secondary" type="button">Refresh recording list</button>
         <button id="export-button" class="secondary" type="button" disabled>Export review data</button>
         <label class="upload-button secondary" for="import-file">Import review data</label>
@@ -89,8 +78,8 @@
     <section class="card">
       <div class="section-head">
         <div>
-          <h2>Usage segments and inferred speakers</h2>
-          <p class="muted">Review segment audio and adjust speaker assignments. Excluded recordings are removed on the next analysis.</p>
+          <h2>Usage segments</h2>
+          <p class="muted">Only segments meeting the speech threshold appear. Review audio and adjust speaker assignments; excluded recordings are omitted on the next analysis.</p>
         </div>
         <button id="reanalyze-button" class="secondary" type="button" disabled>Recalculate clusters</button>
       </div>
@@ -98,8 +87,8 @@
     </section>
 
     <section class="card">
-      <h2>2. Compare a reference recording</h2>
-      <p class="muted">Reference clips are analyzed in this browser, not uploaded. Assign a clip to an existing speaker ID or create a new ID. Results are suggestions for review.</p>
+      <h2>Compare a reference recording</h2>
+      <p class="muted">Reference clips are analyzed in this browser and are not uploaded. Assign a clip to an existing speaker ID or create a new ID. Results are suggestions for review.</p>
       <label for="reference-files">Reference audio files</label>
       <input id="reference-files" type="file" accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg" multiple>
       <div class="button-row">
@@ -111,7 +100,7 @@
 
     <section class="card privacy-note">
       <strong>Interpretation and privacy</strong>
-      <p class="muted">Speaker labels are local review labels, not verified identities. Scores are cosine similarities, not probabilities. Recordings are downloaded to this browser; review labels and exclusions are saved only in this browser's local storage.</p>
+      <p class="muted">Speaker labels are review labels, not verified identities. Similarity scores are not probabilities. Recordings are downloaded to this browser; review labels and exclusions are saved only in this browser's local storage.</p>
     </section>
   </section>
 </main>
