@@ -1,9 +1,4 @@
-:root {
-  font-family: system-ui, sans-serif;
-  color: #18212b;
-  background: #f4f6f8;
-  font-size: 16px;
-}
+:root { font-family: system-ui, sans-serif; color: #18212b; background: #f4f6f8; font-size: 16px; }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 14px; }
 main { width: 100%; max-width: 1050px; margin: 0 auto; }
@@ -14,7 +9,7 @@ p { line-height: 1.45; }
 label { display: block; margin: 10px 0 6px; font-weight: 650; }
 input, button, .upload-button { min-height: 44px; padding: 10px 12px; border-radius: 9px; font: inherit; }
 input:not([type=checkbox]):not([type=file]) { width: 100%; border: 1px solid #b8c2cc; background: #fff; }
-input[type=file] { width: 100%; border: 1px solid #b8c2cc; background: white; }
+input[type=file] { width: 100%; border: 1px solid #b8c2cc; background: #fff; }
 button, .upload-button { border: 0; font-weight: 700; cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: .55; cursor: not-allowed; }
 button:focus-visible, input:focus-visible, summary:focus-visible, .upload-button:focus-visible { outline: 3px solid #80bfff; outline-offset: 2px; }

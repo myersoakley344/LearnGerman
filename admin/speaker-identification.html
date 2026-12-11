@@ -43,8 +43,8 @@
       <p class="muted">
         Recordings are fetched from Supabase and analyzed locally in this
         browser. A usage segment ends after a gap greater than five minutes.
-        Segments with less than the selected amount of detected speech remain
-        visible but are not automatically clustered.
+        Segments below the selected detected-speech threshold remain visible
+        but are not automatically clustered.
       </p>
       <div class="form-grid">
         <div>
@@ -66,14 +66,14 @@
       <details class="model-settings">
         <summary>Speaker model settings</summary>
         <p class="muted">
-          This page uses an ONNX export of SpeechBrain ECAPA-TDNN. Audio is
-          analyzed in this browser; the model is downloaded from Hugging Face.
-          First load downloads about 84 MB. The model expects 16 kHz mono
-          float32 waveform input and returns a speaker embedding.
+          This ONNX ECAPA-TDNN export expects fixed 1.5-second (24,000 sample)
+          windows of 16 kHz mono float audio. Longer recordings are split into
+          windows and the embeddings are combined. First model download is
+          about 84 MB.
         </p>
         <label for="model-url">ONNX model URL</label>
         <input id="model-url" type="url" value="https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/main/ecapa.onnx">
-        <p class="muted">Verify model availability, CORS, license, and browser support in your deployment.</p>
+        <p class="muted">Verify availability, CORS, license, and browser support in your deployment.</p>
       </details>
       <div class="button-row">
         <button id="analyze-button" class="primary" type="button">Load and analyze recordings</button>
@@ -83,14 +83,14 @@
         <input id="import-file" class="hidden" type="file" accept="application/json">
       </div>
       <div id="main-message" class="message" role="status" aria-live="polite"></div>
-      <div id="model-progress" class="progress hidden"><div id="progress-bar"></div></div>
+      <div class="progress hidden" id="model-progress"><div id="progress-bar"></div></div>
     </section>
 
     <section class="card">
       <div class="section-head">
         <div>
           <h2>Usage segments and inferred speakers</h2>
-          <p class="muted">Review segment audio and adjust speaker assignments. Excluding a recording removes it from the next analysis.</p>
+          <p class="muted">Review segment audio and adjust speaker assignments. Excluded recordings are removed on the next analysis.</p>
         </div>
         <button id="reanalyze-button" class="secondary" type="button" disabled>Recalculate clusters</button>
       </div>
@@ -99,11 +99,7 @@
 
     <section class="card">
       <h2>2. Compare a reference recording</h2>
-      <p class="muted">
-        Upload one or more reference clips. They are analyzed in this browser
-        and are not uploaded to Supabase. Assign a clip to an existing speaker
-        ID or create a new ID. Results are suggestions for human review.
-      </p>
+      <p class="muted">Reference clips are analyzed in this browser, not uploaded. Assign a clip to an existing speaker ID or create a new ID. Results are suggestions for review.</p>
       <label for="reference-files">Reference audio files</label>
       <input id="reference-files" type="file" accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg" multiple>
       <div class="button-row">
@@ -115,13 +111,7 @@
 
     <section class="card privacy-note">
       <strong>Interpretation and privacy</strong>
-      <p class="muted">
-        Speaker labels are local review labels, not verified identities. Scores
-        are cosine similarities, not probabilities. Recordings are downloaded
-        to this browser for analysis; embeddings and review decisions are saved
-        only in this browser's local storage. Use admin-only access and follow
-        your organization's privacy and consent requirements.
-      </p>
+      <p class="muted">Speaker labels are local review labels, not verified identities. Scores are cosine similarities, not probabilities. Recordings are downloaded to this browser; review labels and exclusions are saved only in this browser's local storage.</p>
     </section>
   </section>
 </main>

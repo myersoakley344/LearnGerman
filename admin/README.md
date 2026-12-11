@@ -1,31 +1,20 @@
-# Speaker review admin page
+# Speaker review admin page — fixed model window handling
 
-A separate static admin page for exploratory speaker-similarity review. It uses the project's existing Supabase authentication and tables. The page downloads recordings from the `learn-recordings` bucket, decodes and analyzes them in the browser, and does not upload recordings or embeddings to a server.
+This replacement fixes the `Got: 51416 Expected: 24000` model input error. The chosen ECAPA ONNX export expects a fixed input of 24,000 samples (1.5 seconds) at 16 kHz, not arbitrary-length audio. The application now splits recordings and reference clips into 1.5-second windows, pads the final partial window to the expected size when it contains at least 0.5 seconds of audio, skips windows with less than 0.25 seconds of estimated speech, and combines the resulting normalized embeddings. This is based on the ONNX model documentation and its use in the Transcriber project: https://huggingface.co/kenrunio/transcriber-speaker-onnx and https://github.com/kenrunio/transcriber.
 
-## Install
+## Replace the previous page
 
-1. Copy `speaker-identification.html`, `speaker-id.css`, and `speaker-id.js` into the same web directory as the existing admin pages (`index.html`, `logs.html`, etc.).
-2. Verify the Supabase URL/key and bucket/table names in `speaker-id.js` against the deployed project.
-3. Open `speaker-identification.html` over HTTPS, sign in as an admin, and test with a small number of clips first.
-4. Add a link to the existing admin navigation if desired.
+Copy `speaker-identification.html`, `speaker-id.css`, and `speaker-id.js` into the same directory as the existing admin pages, replacing files from the earlier speaker-review ZIP. Sign in and run analysis again. The first model download is approximately 84 MB. Refresh the recordings before a new analysis if needed.
 
-## Model choice and validation
+## About the 30-second result
 
-The page defaults to `kenrunio/transcriber-speaker-onnx`, an 84 MB ONNX format conversion of SpeechBrain ECAPA-TDNN. Its model card documents mono 16 kHz float32 input with shape `(batch, samples)`, internal 80-band filterbank preprocessing, and a speaker embedding output. The upstream model is trained on VoxCeleb 1 and 2 and is Apache-2.0 licensed. Model card: https://huggingface.co/kenrunio/transcriber-speaker-onnx . ONNX Runtime Web and the model are downloaded by the browser. Model host CORS, redirected download behavior, runtime compatibility, Supabase Storage signed-URL CORS, and the deployed RLS policies must still be tested in the actual host/browser.
+The previous output is not evidence that only one segment contained 30 seconds of speech. The model rejected recordings whose waveform tensor was longer than its fixed 24,000-sample input; those recordings did not yield embeddings. This fix permits longer recordings by processing them in model-sized windows. The 30-second eligibility measure is still a simple energy-based estimate, not a trained voice activity detector, so it can count noise or miss quiet speech. Check several clips manually and treat the threshold as approximate.
 
-The page dynamically reads the model input/output names but assumes the first input is a waveform tensor and any additional input containing `len` is a `[1]` float length. If a model version has different I/O, adjust `extractEmbedding` accordingly. The model URL is configurable in the page. Do not substitute an arbitrary ONNX speaker model without matching its preprocessing and input interface.
+## Other limitations
 
-## Behavior and limitations
-
-- Usage groups are per learner profile; a new segment starts when the gap between included recording timestamps is greater than five minutes.
-- A lightweight energy gate estimates speech duration. It is not a neural VAD; background sounds may count as speech and quiet speech may be missed. The 30-second eligibility setting uses this estimate.
-- Segments below the configured speech-duration minimum are shown but not automatically clustered.
-- Eligible segment embeddings are grouped with greedy cosine-similarity clustering. The default threshold is an uncalibrated starting point, not a probability. Review assignments manually.
-- Reference uploads are decoded in browser memory, compared against eligible segment vectors, and never uploaded. A closest-segment result is a suggestion; assigning a speaker ID is an explicit admin review action.
-- Automatic speaker labels are preserved by segment ID in local browser storage where possible. Manual assignments, exclusions, and labels are local to that browser/admin session and are not shared between devices.
-- Export/import backs up review metadata, not audio or embeddings. Reference assignments are temporary for the current page session.
-- This is an investigative aid, not identity proof. Do not make punitive decisions from clusters alone.
-
-## Required Supabase permissions
-
-The signed-in admin role needs read access to `learn_profiles` and `learn_attempts`, plus permission to create signed URLs for objects in `learn-recordings`. Reuse the project's existing RLS policies where possible. Never put a Supabase service-role key in this page.
+- Usage segments are per learner profile and split when the gap between included recordings is greater than five minutes.
+- Embeddings are grouped by greedy cosine similarity. The threshold is uncalibrated and not a probability; review assignments manually.
+- Results, exclusions, and embeddings are not shared across browsers. Current persistent review state is in local storage; embeddings are recalculated on a later page load.
+- Reference audio remains in browser memory and is not uploaded.
+- The browser must be able to load ONNX Runtime, the model file, and signed Supabase recordings. Test model host CORS and Storage CORS in your actual deployment. The signed URLs expire after one hour.
+- The tool is an investigative aid, not identity proof.
