@@ -48,7 +48,7 @@ summary { cursor: pointer; font-weight: 650; }
 .recording-row audio { width: 100%; }
 .recording-row label { display: flex; gap: 6px; align-items: center; margin: 0; font-weight: 500; }
 .recording-row input[type=checkbox] { width: 18px; height: 18px; }
-.result-card select { min-height: 40px; padding: 7px; border: 1px solid #b8c2cc; border-radius: 8px; font: inherit; }
+.result-card select { width: 100%; min-height: 40px; padding: 7px; border: 1px solid #b8c2cc; border-radius: 8px; font: inherit; }
 .badge { display: inline-block; padding: 4px 9px; color: #174978; background: #e8f1f8; border-radius: 999px; font-size: .84rem; font-weight: 700; }
 .badge.warn { color: #825300; background: #fff2d6; }
 .badge.good { color: #176438; background: #e4f4e9; }

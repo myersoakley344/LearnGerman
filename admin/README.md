@@ -9,22 +9,23 @@ A separate static admin page for exploratory speaker-similarity review. It uses 
 3. Open `speaker-identification.html` over HTTPS, sign in as an admin, and test with a small number of clips first.
 4. Add a link to the existing admin navigation if desired.
 
-## Model dependency — verify before deployment
+## Model choice and validation
 
-The page defaults to an ONNX ECAPA-TDNN community export URL. The model URL is editable under “Speaker model settings.” The implementation assumes a model that accepts a 16 kHz mono float32 waveform tensor and returns an embedding. Community ONNX conversions can differ in URL, input names/shapes, sample preprocessing, and output names. Verify that the chosen model file is actually present, permits cross-origin loading, has a suitable license, and accepts the expected inputs. If it does not, adjust `getModel` / `extractEmbedding` in `speaker-id.js` to the model's documented interface. This page cannot guarantee the selected community export is available or correct for your deployment.
+The page defaults to `kenrunio/transcriber-speaker-onnx`, an 84 MB ONNX format conversion of SpeechBrain ECAPA-TDNN. Its model card documents mono 16 kHz float32 input with shape `(batch, samples)`, internal 80-band filterbank preprocessing, and a speaker embedding output. The upstream model is trained on VoxCeleb 1 and 2 and is Apache-2.0 licensed. Model card: https://huggingface.co/kenrunio/transcriber-speaker-onnx . ONNX Runtime Web and the model are downloaded by the browser. Model host CORS, redirected download behavior, runtime compatibility, Supabase Storage signed-URL CORS, and the deployed RLS policies must still be tested in the actual host/browser.
 
-ONNX Runtime Web is loaded from jsDelivr. The first model load can be large and require WebGPU/WASM-compatible browser hardware. Browser inference support and Supabase Storage CORS configuration must be tested on the browsers used by admins.
+The page dynamically reads the model input/output names but assumes the first input is a waveform tensor and any additional input containing `len` is a `[1]` float length. If a model version has different I/O, adjust `extractEmbedding` accordingly. The model URL is configurable in the page. Do not substitute an arbitrary ONNX speaker model without matching its preprocessing and input interface.
 
 ## Behavior and limitations
 
-- Usage groups are per learner profile; a new segment starts when the gap between recording timestamps is greater than five minutes.
-- A lightweight energy-based VAD estimates speech time. It is not a neural speech detector and can count noise or miss quiet speech.
-- Segments under the configured speech-duration minimum are shown but not automatically clustered.
-- Eligible segment embeddings are grouped with greedy cosine-similarity clustering. The default threshold is only a starting point, not a calibrated probability. Review assignments manually.
-- Reference uploads are decoded in browser memory and compared against eligible segment vectors. Assignments are persisted only as review metadata in this browser's local storage.
-- Export/import backs up manual assignments and exclusions, but not audio or embeddings. Local browser state is not shared between admins or devices.
-- The tool is an investigative aid, not identity proof. Do not use automated clusters alone for punitive decisions.
+- Usage groups are per learner profile; a new segment starts when the gap between included recording timestamps is greater than five minutes.
+- A lightweight energy gate estimates speech duration. It is not a neural VAD; background sounds may count as speech and quiet speech may be missed. The 30-second eligibility setting uses this estimate.
+- Segments below the configured speech-duration minimum are shown but not automatically clustered.
+- Eligible segment embeddings are grouped with greedy cosine-similarity clustering. The default threshold is an uncalibrated starting point, not a probability. Review assignments manually.
+- Reference uploads are decoded in browser memory, compared against eligible segment vectors, and never uploaded. A closest-segment result is a suggestion; assigning a speaker ID is an explicit admin review action.
+- Automatic speaker labels are preserved by segment ID in local browser storage where possible. Manual assignments, exclusions, and labels are local to that browser/admin session and are not shared between devices.
+- Export/import backs up review metadata, not audio or embeddings. Reference assignments are temporary for the current page session.
+- This is an investigative aid, not identity proof. Do not make punitive decisions from clusters alone.
 
 ## Required Supabase permissions
 
-The signed-in admin role needs read access to `learn_profiles`, `learn_attempts`, and permission to create signed URLs for objects in `learn-recordings`. Reuse the project's existing RLS policies where possible. Never put a Supabase service-role key in this page.
+The signed-in admin role needs read access to `learn_profiles` and `learn_attempts`, plus permission to create signed URLs for objects in `learn-recordings`. Reuse the project's existing RLS policies where possible. Never put a Supabase service-role key in this page.

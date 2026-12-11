@@ -66,13 +66,14 @@
       <details class="model-settings">
         <summary>Speaker model settings</summary>
         <p class="muted">
-          This page uses an ONNX ECAPA-TDNN export. The audio stays in the
-          browser; the ONNX model is downloaded from the URL below. First load
-          can be large and requires a compatible model file with browser CORS.
+          This page uses an ONNX export of SpeechBrain ECAPA-TDNN. Audio is
+          analyzed in this browser; the model is downloaded from Hugging Face.
+          First load downloads about 84 MB. The model expects 16 kHz mono
+          float32 waveform input and returns a speaker embedding.
         </p>
         <label for="model-url">ONNX model URL</label>
-        <input id="model-url" type="url" value="https://huggingface.co/Ransom070/cheta-ecapa-onnx/resolve/main/ecapa.onnx">
-        <p class="muted">Expected model input: 16 kHz mono float32 waveform; output: speaker embedding. Verify the model source, license, and file name before use.</p>
+        <input id="model-url" type="url" value="https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/main/ecapa.onnx">
+        <p class="muted">Verify model availability, CORS, license, and browser support in your deployment.</p>
       </details>
       <div class="button-row">
         <button id="analyze-button" class="primary" type="button">Load and analyze recordings</button>
