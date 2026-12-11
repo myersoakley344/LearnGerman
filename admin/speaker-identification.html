@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f6f8">
+  <title>LearnGerman – Speaker review</title>
+  <link rel="stylesheet" href="./speaker-id.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.min.js"></script>
+  <script src="./speaker-id.js" defer></script>
+</head>
+<body>
+<main>
+  <section id="login-screen" class="card">
+    <h1>Speaker review</h1>
+    <p class="muted">Sign in with an administrator access code.</p>
+    <form id="login-form" class="stack">
+      <label for="access-code">Access code</label>
+      <input id="access-code" autocomplete="username" autocapitalize="none" required>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+    <div id="login-message" class="message" role="status"></div>
+  </section>
+
+  <section id="admin-screen" class="hidden">
+    <header class="card top-row">
+      <div>
+        <h1>Speaker review</h1>
+        <div id="admin-name" class="muted"></div>
+        <nav class="links" aria-label="Admin pages">
+          <a href="./index.html">TTS admin</a>
+          <a href="./assignments.html">Assignments</a>
+          <a href="./payments.html">Payments</a>
+          <a href="./logs.html">Logs</a>
+        </nav>
+      </div>
+      <button id="logout-button" class="secondary" type="button">Sign out</button>
+    </header>
+
+    <section class="card">
+      <h2>1. Analyze website recordings</h2>
+      <p class="muted">
+        Recordings are fetched from Supabase and analyzed locally in this
+        browser. A usage segment ends after a gap greater than five minutes.
+        Segments with less than the selected amount of detected speech remain
+        visible but are not automatically clustered.
+      </p>
+      <div class="form-grid">
+        <div>
+          <label for="speech-threshold">Minimum speech per segment (seconds)</label>
+          <input id="speech-threshold" type="number" min="1" max="600" value="30">
+        </div>
+        <div>
+          <label for="cluster-threshold">Embedding similarity threshold</label>
+          <input id="cluster-threshold" type="number" min="-1" max="1" step="0.01" value="0.50">
+          <small class="muted">Starting value only; not a calibrated identity probability.</small>
+        </div>
+      </div>
+      <fieldset>
+        <legend>Recording types to include</legend>
+        <label class="check"><input type="checkbox" name="mode" value="practice" checked> Practice</label>
+        <label class="check"><input type="checkbox" name="mode" value="word_check" checked> Word checks</label>
+        <label class="check"><input type="checkbox" name="mode" value="test" checked> Final tests</label>
+      </fieldset>
+      <details class="model-settings">
+        <summary>Speaker model settings</summary>
+        <p class="muted">
+          This page uses an ONNX ECAPA-TDNN export. The audio stays in the
+          browser; the ONNX model is downloaded from the URL below. First load
+          can be large and requires a compatible model file with browser CORS.
+        </p>
+        <label for="model-url">ONNX model URL</label>
+        <input id="model-url" type="url" value="https://huggingface.co/Ransom070/cheta-ecapa-onnx/resolve/main/ecapa.onnx">
+        <p class="muted">Expected model input: 16 kHz mono float32 waveform; output: speaker embedding. Verify the model source, license, and file name before use.</p>
+      </details>
+      <div class="button-row">
+        <button id="analyze-button" class="primary" type="button">Load and analyze recordings</button>
+        <button id="refresh-button" class="secondary" type="button">Refresh recording list</button>
+        <button id="export-button" class="secondary" type="button" disabled>Export review data</button>
+        <label class="upload-button secondary" for="import-file">Import review data</label>
+        <input id="import-file" class="hidden" type="file" accept="application/json">
+      </div>
+      <div id="main-message" class="message" role="status" aria-live="polite"></div>
+      <div id="model-progress" class="progress hidden"><div id="progress-bar"></div></div>
+    </section>
+
+    <section class="card">
+      <div class="section-head">
+        <div>
+          <h2>Usage segments and inferred speakers</h2>
+          <p class="muted">Review segment audio and adjust speaker assignments. Excluding a recording removes it from the next analysis.</p>
+        </div>
+        <button id="reanalyze-button" class="secondary" type="button" disabled>Recalculate clusters</button>
+      </div>
+      <div id="segments-list" class="results empty-state">Load recordings to begin.</div>
+    </section>
+
+    <section class="card">
+      <h2>2. Compare a reference recording</h2>
+      <p class="muted">
+        Upload one or more reference clips. They are analyzed in this browser
+        and are not uploaded to Supabase. Assign a clip to an existing speaker
+        ID or create a new ID. Results are suggestions for human review.
+      </p>
+      <label for="reference-files">Reference audio files</label>
+      <input id="reference-files" type="file" accept="audio/*,.wav,.mp3,.m4a,.webm,.ogg" multiple>
+      <div class="button-row">
+        <button id="compare-reference-button" class="primary" type="button" disabled>Analyze reference audio</button>
+        <button id="clear-references-button" class="secondary" type="button">Clear references</button>
+      </div>
+      <div id="reference-list" class="results empty-state">No reference audio analyzed.</div>
+    </section>
+
+    <section class="card privacy-note">
+      <strong>Interpretation and privacy</strong>
+      <p class="muted">
+        Speaker labels are local review labels, not verified identities. Scores
+        are cosine similarities, not probabilities. Recordings are downloaded
+        to this browser for analysis; embeddings and review decisions are saved
+        only in this browser's local storage. Use admin-only access and follow
+        your organization's privacy and consent requirements.
+      </p>
+    </section>
+  </section>
+</main>
+</body>
+</html>
