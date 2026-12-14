@@ -40,7 +40,7 @@
 
     <section class="card">
       <h2>Analyze website recordings</h2>
-      <p class="muted">A usage segment starts after a gap of more than 15 minutes between recordings. Segments with less than the selected estimated speech duration are omitted from the results.</p>
+      <p class="muted">A usage segment starts after a gap of more than one hour between recordings. Segments with less than the selected estimated speech duration are omitted from the results.</p>
       <div class="form-grid">
         <div>
           <label for="speech-threshold">Minimum estimated speech per segment (seconds)</label>
@@ -60,7 +60,7 @@
       </fieldset>
       <details class="model-settings">
         <summary>Speaker model settings</summary>
-        <p class="muted">The ONNX ECAPA-TDNN export expects fixed 1.5-second windows (24,000 samples at 16 kHz). Longer recordings are split into windows. The speech-time figure uses an energy-based estimate, not a trained voice activity detector.</p>
+        <p class="muted">The ONNX ECAPA-TDNN export expects fixed 1.5-second windows (24,000 samples at 16 kHz). Longer recordings are split into windows. Speech detection and silence removal use an energy-based estimate, not a trained voice activity detector.</p>
         <label for="model-url">ONNX model URL</label>
         <input id="model-url" type="url" value="https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/main/ecapa.onnx">
       </details>
@@ -79,7 +79,7 @@
       <div class="section-head">
         <div>
           <h2>Usage segments</h2>
-          <p class="muted">Only segments meeting the speech threshold appear. Review audio and adjust speaker assignments; excluded recordings are omitted on the next analysis.</p>
+          <p class="muted">Only segments meeting the speech threshold appear. Download the session audio to hear detected speech concatenated in time order, with detected silence removed. Review audio and adjust speaker assignments.</p>
         </div>
         <button id="reanalyze-button" class="secondary" type="button" disabled>Recalculate clusters</button>
       </div>

@@ -3,12 +3,12 @@
 const SUPABASE_URL = "https://coaiznrxtpdqatvfbsyi.supabase.co";
 const SUPABASE_KEY = "sb_publishable_D0adyb95if5W2IH5WA9JOQ_ENePqpoh";
 const RECORDING_BUCKET = "learn-recordings";
-const GAP_MS = 15 * 60 * 1000;
+const GAP_MS = 60 * 60 * 1000;
 const SAMPLE_RATE = 16000;
 const WINDOW_SAMPLES = 24000;
 const FRAME_SAMPLES = 320; // 20 ms
 const MIN_WINDOW_SPEECH_SECONDS = 0.20;
-const STORE_PREFIX = "learngerman_speaker_review_v4";
+const STORE_PREFIX = "learngerman_speaker_review_v5";
 const MODEL_URL = "https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/main/ecapa.onnx";
 const supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = id => document.getElementById(id);
@@ -35,19 +35,17 @@ function stateKey() { return `${STORE_PREFIX}:${currentUser?.id || "anonymous"}`
 function saveState() {
   if (!currentUser) return;
   try {
-    localStorage.setItem(stateKey(), JSON.stringify({
-      excluded: [...excluded], overrides, stableSpeakerIds, speakerNames
-    }));
+    localStorage.setItem(stateKey(), JSON.stringify({ excluded: [...excluded], overrides, stableSpeakerIds, speakerNames }));
   } catch (error) { console.warn("Could not save review state", error); }
 }
 function loadState() {
   try {
-    const old = JSON.parse(localStorage.getItem(`learngerman_speaker_review_v3:${currentUser.id}`) || "{}");
+    const v4 = JSON.parse(localStorage.getItem(`learngerman_speaker_review_v4:${currentUser.id}`) || "{}");
     const saved = JSON.parse(localStorage.getItem(stateKey()) || "{}");
-    excluded = new Set(saved.excluded || old.excluded || []);
-    overrides = saved.overrides || old.overrides || {};
-    stableSpeakerIds = saved.stableSpeakerIds || old.autoSpeakerBySegment || {};
-    speakerNames = saved.speakerNames || old.speakerNames || [];
+    excluded = new Set(saved.excluded || v4.excluded || []);
+    overrides = saved.overrides || v4.overrides || {};
+    stableSpeakerIds = saved.stableSpeakerIds || v4.stableSpeakerIds || {};
+    speakerNames = saved.speakerNames || v4.speakerNames || [];
   } catch { excluded = new Set(); overrides = {}; stableSpeakerIds = {}; speakerNames = []; }
 }
 function dateTime(value) {
@@ -92,8 +90,7 @@ async function verifyAdmin(user) {
 }
 async function enterAdmin(user) {
   const profile = await verifyAdmin(user);
-  currentUser = user;
-  loadState();
+  currentUser = user; loadState();
   $("login-screen").classList.add("hidden");
   $("admin-screen").classList.remove("hidden");
   $("admin-name").textContent = profile.display_name || user.email || "";
@@ -145,7 +142,7 @@ function similarityThreshold() {
   return Number.isFinite(value) ? Math.max(-1, Math.min(1, value)) : 0.5;
 }
 function makeSegment(userId, rows) {
-  return { id: `seg:${userId}:${rows[0].key}:${rows.at(-1).key}`, userId, rows, start: rows[0].time, end: rows.at(-1).time, speechSeconds: 0, vector: null, eligible: false, speakerId: null };
+  return { id: `seg:${userId}:${rows[0].key}:${rows.at(-1).key}`, userId, rows, start: rows[0].time, end: rows.at(-1).time, speechSeconds: 0, vector: null, speechChunks: [], eligible: false, speakerId: null };
 }
 function buildSegments() {
   const byUser = new Map(), modes = selectedModes();
@@ -170,8 +167,7 @@ function profileName(id) { return profiles.find(p => p.id === id)?.display_name 
 function createSpeakerId(used = new Set()) {
   let i = 1, id;
   do { id = `Speaker ${i++}`; } while (speakerNames.includes(id) || used.has(id));
-  speakerNames.push(id);
-  return id;
+  speakerNames.push(id); return id;
 }
 function allSpeakerIds() {
   const ids = new Set(speakerNames);
@@ -216,61 +212,70 @@ function quantile(sorted, q) {
   return sorted[Math.max(0, Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * q)))];
 }
 function speechMask(wave) {
-  // Adaptive hysteresis energy gate with short-gap merging and edge padding.
-  // This is deliberately an estimate, not a neural VAD.
   const energies = [];
   for (let start = 0; start < wave.length; start += FRAME_SAMPLES) {
-    const end = Math.min(start + FRAME_SAMPLES, wave.length);
-    let sum = 0;
+    const end = Math.min(start + FRAME_SAMPLES, wave.length); let sum = 0;
     for (let i = start; i < end; i++) sum += wave[i] * wave[i];
     energies.push(Math.sqrt(sum / Math.max(1, end - start)));
   }
-  const sorted = [...energies].sort((a, b) => a - b);
-  const noise = quantile(sorted, 0.20);
-  const startThreshold = Math.max(0.0025, noise * 2.0);
-  const continueThreshold = Math.max(0.0015, noise * 1.35);
-  const active = new Uint8Array(energies.length);
-  let inSpeech = false;
+  const sorted = [...energies].sort((a, b) => a - b), noise = quantile(sorted, 0.20);
+  const startThreshold = Math.max(0.0025, noise * 2.0), continueThreshold = Math.max(0.0015, noise * 1.35);
+  const active = new Uint8Array(energies.length); let inSpeech = false;
   for (let i = 0; i < energies.length; i++) {
     if (!inSpeech && energies[i] >= startThreshold) inSpeech = true;
     else if (inSpeech && energies[i] < continueThreshold) inSpeech = false;
     active[i] = inSpeech ? 1 : 0;
   }
-  // Close brief internal gaps (up to 200 ms) so stops and syllable breaks do not split a word.
   const maxGap = Math.round(0.20 * SAMPLE_RATE / FRAME_SAMPLES);
   let i = 0;
   while (i < active.length) {
     if (active[i]) { i++; continue; }
-    const start = i;
-    while (i < active.length && !active[i]) i++;
-    const end = i;
-    if (start > 0 && end < active.length && end - start <= maxGap) active.fill(1, start, end);
+    const start = i; while (i < active.length && !active[i]) i++;
+    if (start > 0 && i < active.length && i - start <= maxGap) active.fill(1, start, i);
   }
-  // Extend speech boundaries slightly to retain low-energy consonant onsets/tails.
-  const original = active.slice();
-  const padFrames = Math.round(0.08 * SAMPLE_RATE / FRAME_SAMPLES);
+  const original = active.slice(), padFrames = Math.round(0.08 * SAMPLE_RATE / FRAME_SAMPLES);
   for (let frame = 0; frame < original.length; frame++) {
-    if (!original[frame]) continue;
-    active.fill(1, Math.max(0, frame - padFrames), Math.min(active.length, frame + padFrames + 1));
+    if (original[frame]) active.fill(1, Math.max(0, frame - padFrames), Math.min(active.length, frame + padFrames + 1));
   }
   const frameSeconds = FRAME_SAMPLES / SAMPLE_RATE;
-  let count = 0;
-  for (const value of active) count += value;
+  let count = 0; for (const value of active) count += value;
   return { active, frameSeconds, seconds: count * frameSeconds };
 }
 function speechSecondsInWindow(vad, startSample, endSample) {
   const start = Math.max(0, Math.floor(startSample / FRAME_SAMPLES));
   const end = Math.min(vad.active.length, Math.ceil(endSample / FRAME_SAMPLES));
-  let count = 0;
-  for (let i = start; i < end; i++) count += vad.active[i];
+  let count = 0; for (let i = start; i < end; i++) count += vad.active[i];
   return count * vad.frameSeconds;
+}
+function extractSpeechChunks(wave, vad) {
+  const chunks = [];
+  let frame = 0;
+  while (frame < vad.active.length) {
+    while (frame < vad.active.length && !vad.active[frame]) frame++;
+    if (frame >= vad.active.length) break;
+    const startFrame = frame;
+    while (frame < vad.active.length && vad.active[frame]) frame++;
+    const start = Math.max(0, startFrame * FRAME_SAMPLES);
+    const end = Math.min(wave.length, frame * FRAME_SAMPLES);
+    if (end - start < SAMPLE_RATE * 0.04) continue;
+    const chunk = wave.slice(start, end);
+    // Short edge fades reduce clicks at joins in the downloaded concatenation.
+    const fade = Math.min(Math.floor(SAMPLE_RATE * 0.008), Math.floor(chunk.length / 2));
+    for (let j = 0; j < fade; j++) {
+      const gain = (j + 1) / fade;
+      chunk[j] *= gain;
+      chunk[chunk.length - 1 - j] *= gain;
+    }
+    chunks.push(chunk);
+  }
+  return chunks;
 }
 async function inferWindow(samples, session) {
   const feeds = { [session.inputNames[0]]: new window.ort.Tensor("float32", samples, [1, WINDOW_SAMPLES]) };
   for (const name of session.inputNames.slice(1)) {
     if (/len/i.test(name)) feeds[name] = new window.ort.Tensor("float32", Float32Array.of(1), [1]);
   }
-  const outputMap = await session.run(feeds), output = outputMap[session.outputNames[0]];
+  const outputs = await session.run(feeds), output = outputs[session.outputNames[0]];
   if (!output?.data?.length) throw new Error("Model returned an empty speaker embedding.");
   return normalize(Float32Array.from(output.data));
 }
@@ -281,10 +286,9 @@ async function embedAudio(wave, session, vad = speechMask(wave)) {
     if (end - start < SAMPLE_RATE * 0.5) continue;
     const speech = speechSecondsInWindow(vad, start, end);
     if (speech < MIN_WINDOW_SPEECH_SECONDS) continue;
-    const windowSamples = new Float32Array(WINDOW_SAMPLES);
-    windowSamples.set(wave.subarray(start, end));
-    vectors.push(await inferWindow(windowSamples, session));
-    weights.push(speech);
+    const input = new Float32Array(WINDOW_SAMPLES);
+    input.set(wave.subarray(start, end));
+    vectors.push(await inferWindow(input, session)); weights.push(speech);
   }
   if (!vectors.length) throw new Error("No 1.5-second model window contained enough estimated speech.");
   return averageVectors(vectors, weights);
@@ -299,92 +303,105 @@ async function fetchRecording(record) {
   if (!response.ok) throw new Error(`Audio download failed (HTTP ${response.status}).`);
   return { blob: await response.blob(), url };
 }
+function wavHeader(dataBytes) {
+  const buffer = new ArrayBuffer(44), view = new DataView(buffer);
+  const text = (offset, value) => { for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i)); };
+  text(0, "RIFF"); view.setUint32(4, 36 + dataBytes, true); text(8, "WAVE");
+  text(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true); view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(28, SAMPLE_RATE * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, dataBytes, true);
+  return buffer;
+}
+function pcmChunk(samples) {
+  const buffer = new ArrayBuffer(samples.length * 2), view = new DataView(buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const value = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(i * 2, value < 0 ? value * 0x8000 : value * 0x7fff, true);
+  }
+  return buffer;
+}
+function downloadSessionSpeech(segment) {
+  if (!segment.speechChunks?.length) {
+    setStatus("main-message", "No detected speech is available for this segment.", true);
+    return;
+  }
+  const totalSamples = segment.speechChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+  const wavParts = [wavHeader(totalSamples * 2), ...segment.speechChunks.map(pcmChunk)];
+  const blob = new Blob(wavParts, { type: "audio/wav" });
+  const url = URL.createObjectURL(blob), link = document.createElement("a");
+  const safeProfile = profileName(segment.userId).replace(/[^a-z0-9_-]+/gi, "_").slice(0, 50);
+  const date = new Date(segment.start).toISOString().replace(/[:.]/g, "-");
+  link.href = url; link.download = `${safeProfile}_${date}_speech.wav`;
+  document.body.appendChild(link); link.click(); link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  setStatus("main-message", `Downloaded detected speech for ${profileName(segment.userId)} (${seconds(totalSamples / SAMPLE_RATE)} audio).`);
+}
 async function analyze() {
   if (busy) return;
   if (!recordings.length) { setStatus("main-message", "No recordings loaded.", true); return; }
-  setBusy(true);
-  $("model-progress").classList.remove("hidden");
+  setBusy(true); $("model-progress").classList.remove("hidden");
   const bar = $("progress-bar");
   try {
     const session = await getModel();
     segments = buildSegments();
     const total = segments.reduce((sum, segment) => sum + segment.rows.length, 0);
-    let done = 0;
-    const failures = [];
+    let done = 0; const failures = [];
     for (const segment of segments) {
       const vectors = [], weights = [];
-      segment.speechSeconds = 0;
+      segment.speechSeconds = 0; segment.speechChunks = [];
       for (const row of segment.rows) {
-        row.audioUrl = null;
-        row.speechSeconds = 0;
+        row.audioUrl = null; row.speechSeconds = 0;
         try {
-          const { blob, url } = await fetchRecording(row);
-          row.audioUrl = url;
-          const wave = await decodeAudio(blob);
-          const vad = speechMask(wave);
-          row.speechSeconds = vad.seconds;
-          segment.speechSeconds += vad.seconds;
+          const { blob, url } = await fetchRecording(row); row.audioUrl = url;
+          const wave = await decodeAudio(blob), vad = speechMask(wave);
+          row.speechSeconds = vad.seconds; segment.speechSeconds += vad.seconds;
+          segment.speechChunks.push(...extractSpeechChunks(wave, vad));
           const vector = await embedAudio(wave, session, vad);
-          vectors.push(vector);
-          weights.push(Math.max(0.1, vad.seconds));
-        } catch (error) {
-          failures.push(`${profileName(segment.userId)} ${dateTime(row.time)}: ${error.message || error}`);
-        }
-        done++;
-        bar.style.width = `${Math.round(done / Math.max(1, total) * 100)}%`;
+          vectors.push(vector); weights.push(Math.max(0.1, vad.seconds));
+        } catch (error) { failures.push(`${profileName(segment.userId)} ${dateTime(row.time)}: ${error.message || error}`); }
+        done++; bar.style.width = `${Math.round(done / Math.max(1, total) * 100)}%`;
         setStatus("main-message", `Analyzing recording ${done} of ${total}…`);
       }
       segment.vector = averageVectors(vectors, weights);
-      segment.eligible = segment.speechSeconds >= minimumSpeech() && Boolean(segment.vector);
+      segment.eligible = segment.speechSeconds >= minimumSpeech();
     }
-    clusterSegments();
-    renderSegments();
-    $("export-button").disabled = false;
-    $("reanalyze-button").disabled = false;
-    const eligible = segments.filter(s => s.eligible).length;
-    const msg = `Analysis finished: ${eligible} segment(s) shown with at least ${minimumSpeech()} estimated speech seconds. ${segments.length - eligible} shorter or unembeddable segment(s) omitted.`;
-    const failMsg = failures.length ? ` ${failures.length} recording(s) failed; first errors: ${failures.slice(0, 3).join(" | ")}${failures.length > 3 ? " | …" : ""}` : "";
-    setStatus("main-message", msg + failMsg, failures.length > 0);
+    clusterSegments(); renderSegments();
+    $("export-button").disabled = false; $("reanalyze-button").disabled = false;
+    const shown = segments.filter(s => s.speechSeconds >= minimumSpeech()).length;
+    const omitted = segments.length - shown;
+    const summary = `Analysis finished: ${shown} segment(s) shown with at least ${minimumSpeech()} estimated speech seconds; ${omitted} shorter segment(s) omitted. Download buttons export detected speech for each shown session.`;
+    const failuresText = failures.length ? ` ${failures.length} recording(s) failed; first errors: ${failures.slice(0, 3).join(" | ")}${failures.length > 3 ? " | …" : ""}` : "";
+    setStatus("main-message", summary + failuresText, failures.length > 0);
   } catch (error) { console.error(error); setStatus("main-message", error.message || String(error), true); }
   finally { setBusy(false); window.setTimeout(() => $("model-progress").classList.add("hidden"), 700); }
 }
 function clusterSegments() {
-  const eligible = segments.filter(s => s.eligible && s.vector);
-  const clusters = [], used = new Set(), threshold = similarityThreshold();
+  const eligible = segments.filter(s => s.eligible && s.vector), clusters = [], used = new Set(), threshold = similarityThreshold();
   for (const segment of eligible) {
-    let best = null, scoreBest = -2;
-    for (const cluster of clusters) {
-      const score = cosine(segment.vector, cluster.vector);
-      if (score > scoreBest) { best = cluster; scoreBest = score; }
-    }
-    if (best && scoreBest >= threshold) {
-      best.members.push(segment);
-      best.vector = averageVectors(best.members.map(s => s.vector), best.members.map(s => s.speechSeconds));
+    let best = null, bestScore = -2;
+    for (const cluster of clusters) { const score = cosine(segment.vector, cluster.vector); if (score > bestScore) { best = cluster; bestScore = score; } }
+    if (best && bestScore >= threshold) {
+      best.members.push(segment); best.vector = averageVectors(best.members.map(s => s.vector), best.members.map(s => s.speechSeconds));
       segment.autoSpeakerId = best.id;
     } else {
-      const prior = stableSpeakerIds[segment.id];
-      const id = prior && !used.has(prior) ? prior : createSpeakerId(used);
-      used.add(id);
-      clusters.push({ id, vector: segment.vector, members: [segment] });
-      segment.autoSpeakerId = id;
+      const prior = stableSpeakerIds[segment.id], id = prior && !used.has(prior) ? prior : createSpeakerId(used);
+      used.add(id); clusters.push({ id, vector: segment.vector, members: [segment] }); segment.autoSpeakerId = id;
     }
     stableSpeakerIds[segment.id] = segment.autoSpeakerId;
-    segment.speakerId = overrides[segment.id] || segment.autoSpeakerId;
+    segment.speakerId = segment.vector ? (overrides[segment.id] || segment.autoSpeakerId) : null;
   }
   saveState();
 }
 function speakerSelect(selected) {
-  const select = document.createElement("select");
-  select.setAttribute("aria-label", "Assign speaker ID");
+  const select = document.createElement("select"); select.setAttribute("aria-label", "Assign speaker ID");
   const none = document.createElement("option"); none.value = ""; none.textContent = "Unassigned"; select.append(none);
   allSpeakerIds().forEach(id => { const option = document.createElement("option"); option.value = id; option.textContent = id; select.append(option); });
   const create = document.createElement("option"); create.value = "__new__"; create.textContent = "+ Create new speaker ID"; select.append(create);
-  select.value = selected || "";
-  return select;
+  select.value = selected || ""; return select;
 }
 function renderSegments() {
-  const root = $("segments-list");
-  root.replaceChildren();
+  const root = $("segments-list"); root.replaceChildren();
   const visible = segments.filter(segment => segment.speechSeconds >= minimumSpeech());
   if (!visible.length) {
     root.className = "results empty-state";
@@ -398,15 +415,21 @@ function renderSegments() {
     const title = document.createElement("div"); title.className = "result-title"; title.textContent = `${profileName(segment.userId)} · ${dateTime(segment.start)} – ${dateTime(segment.end)}`;
     const badge = document.createElement("span"); badge.className = `badge ${segment.vector ? "good" : "warn"}`; badge.textContent = segment.speakerId || (segment.vector ? "Unassigned" : "Embedding unavailable");
     header.append(title, badge); card.append(header);
-    const meta = document.createElement("div"); meta.className = "result-meta"; meta.textContent = `${segment.rows.length} recording(s) · ${seconds(segment.speechSeconds)} estimated speech · ${segment.vector ? `automatic suggestion: ${segment.autoSpeakerId || "—"}` : "No usable embedding was produced; review recording errors."}`; card.append(meta);
+    const meta = document.createElement("div"); meta.className = "result-meta";
+    meta.textContent = `${segment.rows.length} recording(s) · ${seconds(segment.speechSeconds)} estimated speech · ${segment.vector ? `automatic suggestion: ${segment.autoSpeakerId || "—"}` : "No usable speaker embedding; review recording errors."}`;
+    card.append(meta);
+    const actions = document.createElement("div"); actions.className = "button-row";
+    const download = document.createElement("button"); download.type = "button"; download.className = "secondary";
+    download.textContent = segment.speechChunks.length ? `Download concatenated speech (${seconds(segment.speechChunks.reduce((n, c) => n + c.length, 0) / SAMPLE_RATE)})` : "No detected speech audio";
+    download.disabled = !segment.speechChunks.length;
+    download.addEventListener("click", () => downloadSessionSpeech(segment)); actions.append(download); card.append(actions);
     if (segment.vector) {
       const select = speakerSelect(segment.speakerId);
       select.addEventListener("change", () => {
         if (select.value === "__new__") overrides[segment.id] = createSpeakerId();
         else if (select.value) overrides[segment.id] = select.value;
         else delete overrides[segment.id];
-        segment.speakerId = overrides[segment.id] || segment.autoSpeakerId;
-        saveState(); renderSegments(); renderReferences();
+        segment.speakerId = overrides[segment.id] || segment.autoSpeakerId; saveState(); renderSegments(); renderReferences();
       });
       card.append(select);
     }
@@ -437,8 +460,7 @@ async function analyzeReferences() {
         references.push({ id: `ref:${crypto.randomUUID()}`, name: file.name, speechSeconds: vad.seconds, scores, suggestedSpeakerId: scores[0]?.segment.speakerId || "", speakerId: "" });
       } catch (error) { references.push({ id: `ref:${crypto.randomUUID()}`, name: file.name, error: error.message || String(error) }); }
     }
-    renderReferences();
-    setStatus("main-message", `Analyzed ${references.length} reference file(s). Reference audio remains in browser memory.`);
+    renderReferences(); setStatus("main-message", `Analyzed ${references.length} reference file(s). Reference audio remains in browser memory.`);
   } catch (error) { console.error(error); setStatus("main-message", error.message || String(error), true); }
   finally { setBusy(false); }
 }
@@ -457,10 +479,8 @@ function renderReferences() {
       const select = speakerSelect(reference.speakerId || reference.suggestedSpeakerId);
       select.addEventListener("change", () => { if (select.value === "__new__") reference.speakerId = createSpeakerId(); else reference.speakerId = select.value; saveState(); renderReferences(); });
       label.append(select); card.append(label);
-      const best = reference.scores?.[0];
-      const note = document.createElement("div"); note.className = "result-meta";
-      note.textContent = best ? `Suggested closest segment: ${profileName(best.segment.userId)} · ${dateTime(best.segment.start)} · similarity ${best.score.toFixed(3)}. Review before assigning.` : "No eligible website segments available.";
-      card.append(note);
+      const best = reference.scores?.[0], note = document.createElement("div"); note.className = "result-meta";
+      note.textContent = best ? `Suggested closest segment: ${profileName(best.segment.userId)} · ${dateTime(best.segment.start)} · similarity ${best.score.toFixed(3)}. Review before assigning.` : "No eligible website segments available."; card.append(note);
       const details = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = "Closest segment matches"; details.append(summary);
       const list = document.createElement("div"); list.className = "result-meta";
       (reference.scores || []).slice(0, 10).forEach(entry => { const line = document.createElement("div"); line.textContent = `${profileName(entry.segment.userId)} · ${dateTime(entry.segment.start)} · ${entry.segment.speakerId || "unassigned"} · ${entry.score.toFixed(3)}`; list.append(line); });
@@ -470,7 +490,7 @@ function renderReferences() {
   }
 }
 function exportData() {
-  const data = { format: "learngerman-speaker-review-v4", exportedAt: new Date().toISOString(), excluded: [...excluded], overrides, stableSpeakerIds, speakerNames,
+  const data = { format: "learngerman-speaker-review-v5", exportedAt: new Date().toISOString(), excluded: [...excluded], overrides, stableSpeakerIds, speakerNames,
     segments: segments.map(s => ({ id: s.id, userId: s.userId, start: s.start, end: s.end, recordingIds: s.rows.map(r => r.key), speechSeconds: s.speechSeconds, eligible: s.eligible, speakerId: s.speakerId, autoSpeakerId: s.autoSpeakerId })) };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
   const link = document.createElement("a"); link.href = url; link.download = "speaker-review-export.json"; link.click(); URL.revokeObjectURL(url);
@@ -478,7 +498,7 @@ function exportData() {
 async function importData(file) {
   try {
     const data = JSON.parse(await file.text());
-    if (!["learngerman-speaker-review-v1", "learngerman-speaker-review-v2", "learngerman-speaker-review-v3", "learngerman-speaker-review-v4"].includes(data.format)) throw new Error("Unsupported review-data file.");
+    if (!["learngerman-speaker-review-v1", "learngerman-speaker-review-v2", "learngerman-speaker-review-v3", "learngerman-speaker-review-v4", "learngerman-speaker-review-v5"].includes(data.format)) throw new Error("Unsupported review-data file.");
     excluded = new Set(data.excluded || []); overrides = data.overrides || {}; stableSpeakerIds = data.stableSpeakerIds || data.autoSpeakerBySegment || {}; speakerNames = data.speakerNames || [];
     saveState(); setStatus("main-message", "Review labels imported. Analyze again to apply them."); renderSegments();
   } catch (error) { setStatus("main-message", error.message || String(error), true); }
