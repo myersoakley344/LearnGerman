@@ -8,7 +8,7 @@
   <link rel="stylesheet" href="./styles.css">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="./config.js" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </head>
 
 <body>
@@ -116,6 +116,13 @@
 
         <button id="play-audio-button" class="secondary" type="button">
           Henoy ny teny alemà
+        </button>
+        <button
+          id="play-slow-audio-button"
+          class="secondary hidden"
+          type="button"
+        >
+          Henoy miadana ny teny alemà
         </button>
         <audio id="tts-player" class="hidden" controls></audio>
 
@@ -251,7 +258,10 @@
         <li>
           <strong>Henoy ny fanononana alemà (tena ilaina!):</strong> Tsindrio ny
           <strong>« Henoy ny teny alemà »</strong> ary mihainoa tsara ny fomba
-          fanononana azy. Azo averina henoina matetika araka izay ilainao ny feo.
+          fanononana azy. Raha misy dia azonao tsindriana koa ny
+          <strong>« Henoy miadana ny teny alemà »</strong> raha te haheno
+          azy miadana kokoa ianao. Azo averina henoina matetika araka izay
+          ilainao ny feo.
         </li>
         <li>
           <strong>Manonòna ary avelao hotombanana:</strong>
