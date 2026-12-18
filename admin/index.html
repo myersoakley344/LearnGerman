@@ -4,9 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f6f8">
-  <title>LearnGerman Admin</title>
+  <title>LearnGerman Admin – TTS packages</title>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 
   <style>
     :root {
@@ -78,6 +79,13 @@
       cursor: not-allowed;
     }
 
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 3px solid #80bfff;
+      outline-offset: 2px;
+    }
+
     .primary {
       color: #fff;
       background: #1769aa;
@@ -126,12 +134,7 @@
 
     .item h3 {
       margin: 0 0 6px;
-    }
-
-    .item-actions {
-      display: grid;
-      gap: 8px;
-      margin-top: 10px;
+      overflow-wrap: anywhere;
     }
 
     .message {
@@ -146,8 +149,9 @@
     }
 
     audio {
+      display: block;
       width: 100%;
-      margin-top: 12px;
+      margin: 6px 0 12px;
     }
   </style>
 </head>
@@ -156,9 +160,7 @@
 <main>
   <section id="login-screen" class="card">
     <h1>LearnGerman Admin</h1>
-    <p class="muted">
-      Sign in with the administrator access code.
-    </p>
+    <p class="muted">Sign in with the administrator access code.</p>
 
     <form id="login-form" class="stack">
       <div>
@@ -179,7 +181,7 @@
   </section>
 
   <section id="admin-screen" class="hidden">
-    <div class="card row">
+    <header class="card row">
       <div>
         <strong>Admin</strong>
         <div id="admin-email" class="muted"></div>
@@ -188,21 +190,15 @@
       <button id="logout-button" class="danger" type="button">
         Sign out
       </button>
-    </div>
+    </header>
 
     <section class="card">
-      <h1>Generate German TTS</h1>
-
-      <label for="api-key">NanoGPT API key</label>
-      <input
-        id="api-key"
-        type="password"
-        autocomplete="off"
-        placeholder="Enter key for this session"
-      >
-
+      <h1>Generate and import TTS audio</h1>
       <p class="muted">
-        The key is kept only in this page's memory and is not saved
+        Select a lesson and download its generation manifest. A local script
+        will use it to generate regular and slow German TTS, apply the
+        half-speed Rubber Band filter to the slow recording, and package both
+        WAV files per item in a ZIP. Import that ZIP here to upload the audio
         to Supabase.
       </p>
 
@@ -210,45 +206,58 @@
       <select id="lesson-select"></select>
 
       <div class="stack" style="margin-top: 12px;">
-        <button
-          id="generate-missing-button"
-          class="primary"
-          type="button"
-        >
-          Generate missing audio
+        <button id="refresh-items-button" class="secondary" type="button">
+          Refresh lesson items
         </button>
 
+        <button id="download-manifest-button" class="primary" type="button">
+          Download generation manifest
+        </button>
+
+        <label for="package-file">Generated audio ZIP</label>
+        <input
+          id="package-file"
+          type="file"
+          accept=".zip,application/zip"
+        >
+
         <button
-          id="regenerate-all-button"
+          id="import-package-button"
           class="secondary"
           type="button"
+          disabled
         >
-          Regenerate all audio
+          Upload audio package to Supabase
         </button>
       </div>
 
-      <div id="admin-message" class="message" role="status"></div>
-      <div id="preview-container"></div>
+      <div id="admin-message" class="message" role="status" aria-live="polite">
+      </div>
       <div id="items-list"></div>
     </section>
   </section>
 </main>
 
 <script>
+  "use strict";
+
   const SUPABASE_URL =
     "https://coaiznrxtpdqatvfbsyi.supabase.co";
 
   const SUPABASE_KEY =
     "sb_publishable_D0adyb95if5W2IH5WA9JOQ_ENePqpoh";
 
-  const TTS_API_URL =
-    "https://api.nano-gpt.com/api/v1/audio/speech";
-
-  const TTS_MODEL =
-    "google/gemini-3.8-flash-tts";
-
-  const TTS_VOICE = "Kore";
   const STORAGE_BUCKET = "learn-tts";
+  const TTS_MODEL = "google/gemini-3.8-flash-tts";
+  const PACKAGE_FORMAT = "learngerman-tts-package-v1";
+  const GENERATION_MANIFEST_FORMAT =
+    "learngerman-tts-generation-manifest-v1";
+
+  // ZIP safety limits. Adjust if your lesson audio packages are larger.
+  const MAX_ZIP_BYTES = 300 * 1024 * 1024;
+  const MAX_PACKAGE_BYTES = 500 * 1024 * 1024;
+  const MAX_WAV_BYTES = 20 * 1024 * 1024;
+  const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
 
   const supabaseClient = window.supabase.createClient(
     SUPABASE_URL,
@@ -258,131 +267,119 @@
   let currentUser = null;
   let lessons = [];
   let items = [];
-  let previewBlob = null;
-  let previewItemId = null;
-  let previewUrl = null;
-  let batchIsRunning = false;
+  let packageIsImporting = false;
 
-  const loginScreen = document.getElementById("login-screen");
-  const adminScreen = document.getElementById("admin-screen");
-  const loginMessage = document.getElementById("login-message");
-  const adminMessage = document.getElementById("admin-message");
-  const lessonSelect = document.getElementById("lesson-select");
-  const itemsList = document.getElementById("items-list");
-  const previewContainer =
-    document.getElementById("preview-container");
+  const $ = id => document.getElementById(id);
 
   function setMessage(element, text, isError = false) {
     element.textContent = text;
     element.style.color = isError ? "#a12626" : "#236b37";
   }
 
-  function getApiKey() {
-    return document.getElementById("api-key").value.trim();
+  function makeTextElement(tagName, className, text) {
+    const element = document.createElement(tagName);
+    if (className) element.className = className;
+    element.textContent = text;
+    return element;
   }
 
-  function getCostFromData(data) {
-    if (!data || typeof data !== "object") return null;
+  function getSlowAudioPath(path) {
+    if (!path) return null;
+    return path.replace(/\.wav$/i, "_slow.wav");
+  }
 
-    const pricing = data.x_nanogpt_pricing;
+  function getPublicAudioUrl(path) {
+    return supabaseClient
+      .storage
+      .from(STORAGE_BUCKET)
+      .getPublicUrl(path)
+      .data
+      .publicUrl;
+  }
 
-    if (pricing && typeof pricing === "object") {
-      const amount = pricing.amount ?? pricing.cost;
-      const value = Number(amount);
+  function renderItems() {
+    const container = $("items-list");
+    container.replaceChildren();
 
-      if (Number.isFinite(value)) return value;
+    if (!items.length) {
+      container.appendChild(
+        makeTextElement(
+          "p",
+          "muted",
+          "No active items were found for this lesson."
+        )
+      );
+      return;
     }
 
-    const usageCost = Number(data.usage?.cost);
-    if (Number.isFinite(usageCost)) return usageCost;
+    for (const item of items) {
+      const card = document.createElement("article");
+      card.className = "item";
 
-    const directCost = Number(data.cost);
-    if (Number.isFinite(directCost)) return directCost;
+      const title = makeTextElement(
+        "h3",
+        "",
+        `${item.order_index}. ${item.target_de || "(German text missing)"}`
+      );
 
-    return null;
-  }
+      const prompt = makeTextElement(
+        "div",
+        "muted",
+        `Malagasy prompt: ${item.prompt_mg || ""}`
+      );
 
-  function getCostFromHeaders(headers) {
-    const candidates = [
-      headers.get("x-nanogpt-pricing"),
-      headers.get("x-nanogpt-cost"),
-      headers.get("x-pricing")
-    ].filter(Boolean);
+      const pathStatus = makeTextElement(
+        "div",
+        "muted",
+        item.tts_audio_path
+          ? `Saved regular audio: ${item.tts_audio_path}`
+          : "No regular audio saved."
+      );
 
-    for (const raw of candidates) {
-      try {
-        const parsed = JSON.parse(raw);
-        const amount = parsed.amount ?? parsed.cost;
-        const value = Number(amount);
+      card.append(title, prompt, pathStatus);
 
-        if (Number.isFinite(value)) return value;
-      } catch {
-        const match = raw.match(/-?\d+(?:\.\d+)?/);
+      if (item.tts_audio_path) {
+        const regularLabel = makeTextElement(
+          "div",
+          "muted",
+          "Regular audio"
+        );
 
-        if (match) {
-          const value = Number(match[0]);
-          if (Number.isFinite(value)) return value;
-        }
+        const regularPlayer = document.createElement("audio");
+        regularPlayer.controls = true;
+        regularPlayer.preload = "none";
+        regularPlayer.src = getPublicAudioUrl(item.tts_audio_path);
+        regularPlayer.setAttribute(
+          "aria-label",
+          `Regular German audio: ${item.target_de}`
+        );
+
+        const slowLabel = makeTextElement(
+          "div",
+          "muted",
+          "Slow audio (half speed)"
+        );
+
+        const slowPlayer = document.createElement("audio");
+        slowPlayer.controls = true;
+        slowPlayer.preload = "none";
+        slowPlayer.src = getPublicAudioUrl(
+          getSlowAudioPath(item.tts_audio_path)
+        );
+        slowPlayer.setAttribute(
+          "aria-label",
+          `Slow German audio: ${item.target_de}`
+        );
+
+        card.append(
+          regularLabel,
+          regularPlayer,
+          slowLabel,
+          slowPlayer
+        );
       }
-    }
 
-    return null;
-  }
-
-  async function lookupCost(apiKey, requestId) {
-    if (!requestId) return null;
-
-    const url =
-      "https://api.nano-gpt.com/api/v1/usage/requests/" +
-      encodeURIComponent(requestId);
-
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        headers: {
-          "x-api-key": apiKey,
-          "Accept": "application/json"
-        }
-      });
-
-      if (!response.ok) return null;
-
-      const data = await response.json();
-      return getCostFromData(data);
-    } catch (error) {
-      console.warn("Could not look up NanoGPT request cost:", error);
-      return null;
-    }
-  }
-
-  async function logTtsUsage({
-    itemId,
-    requestId,
-    status,
-    cost
-  }) {
-    if (!currentUser) return;
-
-    const { error } = await supabaseClient
-      .from("learn_api_usage")
-      .insert({
-        client_request_id: crypto.randomUUID(),
-        user_id: currentUser.id,
-        item_id: itemId || null,
-        provider: "NanoGPT",
-        model_name: TTS_MODEL,
-        operation: "tts",
-        status,
-        estimated_cost: cost,
-        currency: "USD",
-        provider_request_id: requestId || null,
-        pricing_version:
-          "NanoGPT response or usage endpoint; verify against account",
-        completed_at: new Date().toISOString()
-      });
-
-    if (error) {
-      console.error("Could not log TTS request:", error);
+      container.appendChild(card);
     }
   }
 
@@ -406,17 +403,42 @@
     const profile = await verifyAdmin(user);
 
     currentUser = user;
-    loginScreen.classList.add("hidden");
-    adminScreen.classList.remove("hidden");
+    $("login-screen").classList.add("hidden");
+    $("admin-screen").classList.remove("hidden");
 
-    document.getElementById("admin-email").textContent =
+    $("admin-email").textContent =
       profile.display_name || user.email || "";
 
     await loadLessons();
   }
 
+  async function signIn(code) {
+    const normalizedCode = code.trim().toLowerCase();
+
+    if (!normalizedCode) {
+      throw new Error("Enter an access code.");
+    }
+
+    const { data, error } = await supabaseClient.auth.signInWithPassword({
+      email: `${normalizedCode}@malagasy.local`,
+      password: normalizedCode
+    });
+
+    if (error) throw error;
+
+    try {
+      await enterAdmin(data.user);
+    } catch (adminError) {
+      await supabaseClient.auth.signOut();
+      throw adminError;
+    }
+  }
+
   async function loadLessons() {
-    setMessage(adminMessage, "Loading lessons...");
+    setMessage($("admin-message"), "Loading lessons...");
+    $("lesson-select").disabled = true;
+    $("refresh-items-button").disabled = true;
+    $("download-manifest-button").disabled = true;
 
     const { data, error } = await supabaseClient
       .from("learn_lessons")
@@ -424,34 +446,48 @@
       .order("order_index");
 
     if (error) {
-      console.error(error);
-      setMessage(adminMessage, error.message, true);
+      console.error("Could not load lessons:", error);
+      setMessage($("admin-message"), error.message, true);
       return;
     }
 
     lessons = data || [];
-    lessonSelect.replaceChildren();
+    const select = $("lesson-select");
+    select.replaceChildren();
 
     for (const lesson of lessons) {
       const option = document.createElement("option");
       option.value = lesson.id;
-      option.textContent = lesson.title;
-      lessonSelect.appendChild(option);
+      option.textContent = `${lesson.order_index}. ${lesson.title}`;
+      select.appendChild(option);
     }
 
-    if (lessons.length === 0) {
+    if (!lessons.length) {
       items = [];
       renderItems();
-      setMessage(adminMessage, "No lessons found.", true);
+      setMessage($("admin-message"), "No lessons found.", true);
+      select.disabled = true;
       return;
     }
 
-    await loadItems(lessons[0].id);
-    setMessage(adminMessage, "");
+    select.disabled = false;
+    $("refresh-items-button").disabled = false;
+
+    await loadItems(select.value);
   }
 
   async function loadItems(lessonId) {
-    setMessage(adminMessage, "Loading items...");
+    if (!lessonId) {
+      items = [];
+      renderItems();
+      return;
+    }
+
+    $("lesson-select").disabled = true;
+    $("refresh-items-button").disabled = true;
+    $("download-manifest-button").disabled = true;
+    $("import-package-button").disabled = true;
+    setMessage($("admin-message"), "Loading active lesson items...");
 
     const { data, error } = await supabaseClient
       .from("learn_items")
@@ -459,538 +495,575 @@
         "id, lesson_id, order_index, prompt_mg, target_de, tts_audio_path"
       )
       .eq("lesson_id", lessonId)
-      .order("order_index");
+      .eq("is_active", true)
+      .order("order_index")
+      .order("id");
+
+    $("lesson-select").disabled = false;
+    $("refresh-items-button").disabled = false;
+    $("download-manifest-button").disabled = false;
+    $("import-package-button").disabled =
+      packageIsImporting || !$("package-file").files.length;
 
     if (error) {
-      console.error(error);
+      console.error("Could not load lesson items:", error);
       items = [];
       renderItems();
-      setMessage(adminMessage, error.message, true);
+      setMessage($("admin-message"), error.message, true);
       return;
     }
 
     items = data || [];
-    clearPreview();
     renderItems();
-    setMessage(adminMessage, "");
+    setMessage(
+      $("admin-message"),
+      `${items.length} active item(s) loaded.`
+    );
   }
 
-  function getPublicAudioUrl(path) {
-    return supabaseClient
-      .storage
-      .from(STORAGE_BUCKET)
-      .getPublicUrl(path)
-      .data
-      .publicUrl;
-  }
+  function downloadManifest() {
+    const lesson = lessons.find(
+      value => value.id === $("lesson-select").value
+    );
 
-  function clearPreview() {
-    previewBlob = null;
-    previewItemId = null;
-
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      previewUrl = null;
+    if (!lesson) {
+      setMessage($("admin-message"), "Select a lesson first.", true);
+      return;
     }
 
-    previewContainer.replaceChildren();
-  }
-
-  function showPreview(blob, item) {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-
-    previewBlob = blob;
-    previewItemId = item.id;
-    previewUrl = URL.createObjectURL(blob);
-
-    const wrapper = document.createElement("div");
-    wrapper.className = "item";
-
-    const title = document.createElement("strong");
-    title.textContent = `Unsaved preview: ${item.target_de}`;
-
-    const player = document.createElement("audio");
-    player.controls = true;
-    player.src = previewUrl;
-
-    wrapper.append(title, player);
-    previewContainer.replaceChildren(wrapper);
-  }
-
-  function renderItems() {
-    itemsList.replaceChildren();
-
-    for (const item of items) {
-      const card = document.createElement("article");
-      card.className = "item";
-
-      const title = document.createElement("h3");
-      title.textContent = `${item.order_index}. ${item.target_de}`;
-
-      const prompt = document.createElement("div");
-      prompt.className = "muted";
-      prompt.textContent = `Malagasy prompt: ${item.prompt_mg}`;
-
-      const status = document.createElement("div");
-      status.className = "muted";
-      status.textContent = item.tts_audio_path
-        ? `Saved audio: ${item.tts_audio_path}`
-        : "No saved audio.";
-
-      const actions = document.createElement("div");
-      actions.className = "item-actions";
-
-      const generateButton = document.createElement("button");
-      generateButton.className = "primary";
-      generateButton.type = "button";
-      generateButton.textContent = "Generate preview";
-      generateButton.disabled = batchIsRunning;
-      generateButton.addEventListener("click", () => {
-        generatePreview(item);
-      });
-
-      const saveButton = document.createElement("button");
-      saveButton.className = "secondary";
-      saveButton.type = "button";
-      saveButton.textContent = "Save preview to Supabase";
-      saveButton.disabled =
-        batchIsRunning ||
-        !previewBlob ||
-        previewItemId !== item.id;
-      saveButton.addEventListener("click", () => {
-        savePreview(item);
-      });
-
-      actions.append(generateButton, saveButton);
-      card.append(title, prompt, status, actions);
-
-      if (item.tts_audio_path) {
-        const savedAudio = document.createElement("audio");
-        savedAudio.controls = true;
-        savedAudio.src = getPublicAudioUrl(item.tts_audio_path);
-        card.appendChild(savedAudio);
-      }
-
-      itemsList.appendChild(card);
+    if (!items.length) {
+      setMessage(
+        $("admin-message"),
+        "There are no active items to include in a manifest.",
+        true
+      );
+      return;
     }
-  }
 
-  function setBatchButtonsDisabled(disabled) {
-    document.getElementById(
-      "generate-missing-button"
-    ).disabled = disabled;
+    const existingCount = items.filter(item => item.tts_audio_path).length;
 
-    document.getElementById(
-      "regenerate-all-button"
-    ).disabled = disabled;
+    if (existingCount > 0) {
+      const confirmed = window.confirm(
+        `This manifest contains all ${items.length} active items. ` +
+        `${existingCount} already have regular audio and will be replaced ` +
+        "when their new package is imported. Continue?"
+      );
 
-    lessonSelect.disabled = disabled;
-  }
+      if (!confirmed) return;
+    }
 
-  async function generateAudio(item, apiKey) {
-    const response = await fetch(TTS_API_URL, {
-      method: "POST",
-      headers: {
-        "x-api-key": apiKey,
-        "Content-Type": "application/json",
-        "Accept": "audio/wav, audio/*, application/json"
+    const manifest = {
+      format: GENERATION_MANIFEST_FORMAT,
+      created_at: new Date().toISOString(),
+      lesson: {
+        id: lesson.id,
+        slug: lesson.slug,
+        title: lesson.title
       },
-      body: JSON.stringify({
-        model: TTS_MODEL,
-        input: item.target_de,
-        voice: TTS_VOICE,
-        instructions:
-          "Speak clearly in neutral Standard German as spoken in Germany. " +
-          "Use a natural, calm pronunciation.",
-        response_format: "wav"
-      })
-    });
+      items: items.map(item => ({
+        item_id: item.id,
+        lesson_id: item.lesson_id,
+        order_index: item.order_index,
+        target_de: item.target_de,
+        existing_tts_audio_path: item.tts_audio_path || null
+      }))
+    };
 
-    const requestId = response.headers.get("x-request-id");
-    let cost = getCostFromHeaders(response.headers);
+    const blob = new Blob(
+      [JSON.stringify(manifest, null, 2)],
+      { type: "application/json" }
+    );
 
-    if (!response.ok) {
-      const errorText = await response.text();
+    const safeSlug = String(lesson.slug || "lesson")
+      .replace(/[^a-z0-9_-]+/gi, "_");
 
-      if (cost === null) {
-        cost = await lookupCost(apiKey, requestId);
-      }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${safeSlug}_tts_manifest.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
-      await logTtsUsage({
-        itemId: item.id,
-        requestId,
-        status: "error",
-        cost
-      });
-
-      throw new Error(
-        `NanoGPT HTTP ${response.status}: ${errorText.slice(0, 700)}`
-      );
-    }
-
-    const contentType =
-      (response.headers.get("content-type") || "").toLowerCase();
-
-    if (contentType.includes("application/json")) {
-      const body = await response.json();
-
-      if (cost === null) {
-        cost = getCostFromData(body);
-      }
-
-      if (cost === null) {
-        cost = await lookupCost(apiKey, requestId);
-      }
-
-      await logTtsUsage({
-        itemId: item.id,
-        requestId,
-        status: "error",
-        cost
-      });
-
-      throw new Error(
-        "Expected audio bytes, but NanoGPT returned JSON: " +
-        JSON.stringify(body).slice(0, 700)
-      );
-    }
-
-    const blob = await response.blob();
-
-    if (blob.size === 0) {
-      if (cost === null) {
-        cost = await lookupCost(apiKey, requestId);
-      }
-
-      await logTtsUsage({
-        itemId: item.id,
-        requestId,
-        status: "error",
-        cost
-      });
-
-      throw new Error("NanoGPT returned an empty audio file.");
-    }
-
-    if (cost === null) {
-      cost = await lookupCost(apiKey, requestId);
-    }
-
-    await logTtsUsage({
-      itemId: item.id,
-      requestId,
-      status: "success",
-      cost
-    });
-
-    return blob;
+    setMessage(
+      $("admin-message"),
+      `Downloaded a manifest for ${items.length} item(s).`
+    );
   }
 
-  async function uploadAudioAndUpdateItem(item, blob) {
+  function setImportControlsDisabled(disabled) {
+    $("lesson-select").disabled = disabled;
+    $("refresh-items-button").disabled = disabled;
+    $("download-manifest-button").disabled = disabled;
+    $("package-file").disabled = disabled;
+    $("import-package-button").disabled =
+      disabled || !$("package-file").files.length;
+  }
+
+  function getEntrySize(entry) {
+    return Number(entry?._data?.uncompressedSize) || 0;
+  }
+
+  function decodeAscii(bytes, start, end) {
+    return String.fromCharCode(...bytes.subarray(start, end));
+  }
+
+  async function readWavFromZip(zip, filename) {
+    const file = zip.file(filename);
+
+    if (!file) {
+      throw new Error(`ZIP is missing ${filename}.`);
+    }
+
+    const declaredSize = getEntrySize(file);
+
+    if (declaredSize > MAX_WAV_BYTES) {
+      throw new Error(`${filename} is larger than the permitted WAV size.`);
+    }
+
+    const bytes = await file.async("uint8array");
+
+    if (
+      bytes.length < 44 ||
+      bytes.length > MAX_WAV_BYTES ||
+      decodeAscii(bytes, 0, 4) !== "RIFF" ||
+      decodeAscii(bytes, 8, 12) !== "WAVE"
+    ) {
+      throw new Error(`${filename} is not a valid WAV file.`);
+    }
+
+    return bytes;
+  }
+
+  function safeItemId(value) {
+    const id = String(value || "");
+    if (!id || !/^[a-z0-9_-]+$/i.test(id)) return null;
+    return id;
+  }
+
+  function validatePackageManifest(manifest, lesson) {
+    if (!manifest || manifest.format !== PACKAGE_FORMAT) {
+      throw new Error("Unsupported audio ZIP package format.");
+    }
+
+    if (manifest.lesson_id !== lesson.id) {
+      throw new Error("This ZIP was generated for a different lesson.");
+    }
+
+    if (!Array.isArray(manifest.items) || manifest.items.length !== items.length) {
+      throw new Error(
+        "The package item count does not match the selected lesson. " +
+        "Refresh the admin page and generate a new manifest."
+      );
+    }
+
+    const currentById = new Map(
+      items.map(item => [String(item.id), item])
+    );
+
+    const seen = new Set();
+
+    for (const entry of manifest.items) {
+      const itemId = safeItemId(entry?.item_id);
+      const item = itemId ? currentById.get(itemId) : null;
+
+      if (
+        !item ||
+        seen.has(itemId) ||
+        entry.lesson_id !== lesson.id ||
+        entry.target_de !== item.target_de ||
+        entry.regular_file !== `regular/${itemId}.wav` ||
+        entry.slow_file !== `slow/${itemId}.wav`
+      ) {
+        throw new Error(
+          `Package item mismatch or stale manifest for item ` +
+          `${itemId || "(missing ID)"}.`
+        );
+      }
+
+      seen.add(itemId);
+    }
+
+    if (seen.size !== items.length) {
+      throw new Error("The ZIP does not contain every active lesson item.");
+    }
+
+    return currentById;
+  }
+
+  function validateZipFileNames(zip, manifest) {
+    const expected = new Set(["manifest.json"]);
+
+    for (const item of manifest.items) {
+      expected.add(item.regular_file);
+      expected.add(item.slow_file);
+    }
+
+    const actualFiles = Object.values(zip.files).filter(file => !file.dir);
+    const directories = Object.values(zip.files).filter(file => file.dir);
+
+    if (actualFiles.length !== expected.size) {
+      throw new Error(
+        "The ZIP contains missing or unexpected files. It must contain " +
+        "manifest.json and exactly two WAV files per item."
+      );
+    }
+
+    for (const file of actualFiles) {
+      if (!expected.has(file.name)) {
+        throw new Error(`Unexpected file in ZIP: ${file.name}`);
+      }
+    }
+
+    for (const directory of directories) {
+      if (directory.name !== "regular/" && directory.name !== "slow/") {
+        throw new Error(`Unexpected ZIP directory: ${directory.name}`);
+      }
+    }
+  }
+
+  async function preflightPackage(zip, manifest) {
+    let totalBytes = 0;
+
+    const manifestFile = zip.file("manifest.json");
+    if (!manifestFile) {
+      throw new Error("ZIP is missing manifest.json.");
+    }
+
+    if (getEntrySize(manifestFile) > MAX_MANIFEST_BYTES) {
+      throw new Error("The ZIP manifest is too large.");
+    }
+
+    for (const entry of manifest.items) {
+      for (const filename of [entry.regular_file, entry.slow_file]) {
+        const file = zip.file(filename);
+
+        if (!file) {
+          throw new Error(`ZIP is missing ${filename}.`);
+        }
+
+        const size = getEntrySize(file);
+        if (size > MAX_WAV_BYTES) {
+          throw new Error(`${filename} is larger than the permitted WAV size.`);
+        }
+
+        totalBytes += size;
+        if (totalBytes > MAX_PACKAGE_BYTES) {
+          throw new Error("The uncompressed package exceeds the size limit.");
+        }
+      }
+    }
+
+    // Decode and validate every WAV before uploading any objects.
+    for (const entry of manifest.items) {
+      await readWavFromZip(zip, entry.regular_file);
+      await readWavFromZip(zip, entry.slow_file);
+    }
+  }
+
+  async function logTtsUsage(itemId, usage) {
+    if (!usage || !currentUser) return;
+
+    const rawCost = usage.cost;
+    const cost = rawCost === null || rawCost === undefined
+      ? null
+      : Number(rawCost);
+
+    const { error } = await supabaseClient
+      .from("learn_api_usage")
+      .insert({
+        client_request_id: crypto.randomUUID(),
+        user_id: currentUser.id,
+        item_id: itemId,
+        provider: "NanoGPT",
+        model_name: TTS_MODEL,
+        operation: "tts",
+        status: "success",
+        estimated_cost: Number.isFinite(cost) ? cost : null,
+        currency: "USD",
+        provider_request_id: usage.request_id || null,
+        pricing_version: "NanoGPT metadata from local TTS package",
+        completed_at: new Date().toISOString()
+      });
+
+    if (error) {
+      console.error("Could not log imported TTS usage:", error);
+    }
+  }
+
+  async function uploadItemAudio(item, normalBlob, slowBlob) {
     const lesson = lessons.find(value => value.id === item.lesson_id);
 
     if (!lesson) {
       throw new Error("Could not find the item's lesson.");
     }
 
-    const oldPath = item.tts_audio_path;
+    const itemId = safeItemId(item.id);
+    if (!itemId) {
+      throw new Error("This item ID cannot be used safely in a storage path.");
+    }
 
-    // A unique path prevents a failed regeneration from damaging the
-    // currently saved audio file.
     const version =
       new Date().toISOString().replace(/[:.]/g, "-") +
       "_" +
       crypto.randomUUID().slice(0, 8);
 
-    const newPath = `${lesson.slug}/${item.id}_${version}.wav`;
+    const normalPath = `${lesson.slug}/${itemId}_${version}.wav`;
+    const slowPath = getSlowAudioPath(normalPath);
+    const storage = supabaseClient.storage.from(STORAGE_BUCKET);
 
-    const { error: uploadError } = await supabaseClient
-      .storage
-      .from(STORAGE_BUCKET)
-      .upload(newPath, blob, {
-        contentType: "audio/wav",
-        upsert: false
-      });
+    const normalResult = await storage.upload(normalPath, normalBlob, {
+      contentType: "audio/wav",
+      upsert: false
+    });
 
-    if (uploadError) {
-      throw new Error(`Storage upload failed: ${uploadError.message}`);
+    if (normalResult.error) {
+      throw new Error(
+        `Regular audio upload failed: ${normalResult.error.message}`
+      );
+    }
+
+    const slowResult = await storage.upload(slowPath, slowBlob, {
+      contentType: "audio/wav",
+      upsert: false
+    });
+
+    if (slowResult.error) {
+      await storage.remove([normalPath]);
+      throw new Error(
+        `Slow audio upload failed: ${slowResult.error.message}`
+      );
     }
 
     const { error: updateError } = await supabaseClient
       .from("learn_items")
-      .update({ tts_audio_path: newPath })
-      .eq("id", item.id);
+      .update({ tts_audio_path: normalPath })
+      .eq("id", item.id)
+      .eq("lesson_id", item.lesson_id);
 
     if (updateError) {
-      // Keep the old database path intact. Try to remove the newly
-      // uploaded file so it does not become an orphan.
-      await supabaseClient
-        .storage
-        .from(STORAGE_BUCKET)
-        .remove([newPath]);
-
+      await storage.remove([normalPath, slowPath]);
       throw new Error(
-        `Audio uploaded, but the database update failed: ` +
-        updateError.message
+        `Audio uploaded, but the item update failed: ${updateError.message}`
       );
     }
 
-    item.tts_audio_path = newPath;
+    const oldPath = item.tts_audio_path;
+    item.tts_audio_path = normalPath;
 
-    // Once the new file is saved and referenced, remove the old one.
-    // If deletion fails, the new file remains active; the old file is
-    // only an unused storage object.
-    if (
-      oldPath &&
-      oldPath !== newPath &&
-      !oldPath.includes("://")
-    ) {
-      const { error: removeError } = await supabaseClient
-        .storage
-        .from(STORAGE_BUCKET)
-        .remove([oldPath]);
+    if (oldPath && oldPath !== normalPath && !oldPath.includes("://")) {
+      const { error: removeError } = await storage.remove([
+        oldPath,
+        getSlowAudioPath(oldPath)
+      ]);
 
       if (removeError) {
-        console.warn("Could not remove previous TTS file:", removeError);
+        console.warn("Could not remove previous audio files:", removeError);
       }
     }
   }
 
-  async function generatePreview(item) {
-    const apiKey = getApiKey();
+  async function importAudioPackage() {
+    if (packageIsImporting) return;
 
-    if (!apiKey) {
-      setMessage(adminMessage, "Enter the NanoGPT API key first.", true);
-      return;
-    }
-
-    if (item.tts_audio_path) {
-      const confirmed = window.confirm(
-        `This item already has saved audio. Generate a new preview for ` +
-        `"${item.target_de}"?`
-      );
-
-      if (!confirmed) return;
-    }
-
-    clearPreview();
-    setMessage(adminMessage, `Generating "${item.target_de}"...`);
-
-    try {
-      const blob = await generateAudio(item, apiKey);
-      showPreview(blob, item);
-      renderItems();
-
+    if (!window.JSZip) {
       setMessage(
-        adminMessage,
-        `Preview generated for "${item.target_de}". Listen, then save it.`,
-        false
-      );
-    } catch (error) {
-      console.error(error);
-      setMessage(adminMessage, error.message || String(error), true);
-    }
-  }
-
-  async function savePreview(item) {
-    if (!previewBlob || previewItemId !== item.id) {
-      setMessage(
-        adminMessage,
-        "Generate a preview for this item first.",
+        $("admin-message"),
+        "The ZIP library did not load. Refresh the page and try again.",
         true
       );
       return;
     }
 
-    if (
-      item.tts_audio_path &&
-      !window.confirm(`Replace the saved audio for "${item.target_de}"?`)
-    ) {
-      return;
-    }
-
-    setMessage(adminMessage, `Saving "${item.target_de}"...`);
-
-    try {
-      await uploadAudioAndUpdateItem(item, previewBlob);
-      renderItems();
-      clearPreview();
-
-      setMessage(
-        adminMessage,
-        `Saved audio for "${item.target_de}".`,
-        false
-      );
-    } catch (error) {
-      console.error(error);
-      setMessage(adminMessage, error.message || String(error), true);
-    }
-  }
-
-  async function runBatchGeneration({ onlyMissing }) {
-    const apiKey = getApiKey();
-
-    if (!apiKey) {
-      setMessage(adminMessage, "Enter the NanoGPT API key first.", true);
-      return;
-    }
-
+    const selectedFile = $("package-file").files[0];
     const lesson = lessons.find(
-      value => value.id === lessonSelect.value
+      value => value.id === $("lesson-select").value
     );
 
-    if (!lesson) {
-      setMessage(adminMessage, "Select a lesson first.", true);
-      return;
-    }
-
-    const targets = onlyMissing
-      ? items.filter(item => !item.tts_audio_path)
-      : [...items];
-
-    if (targets.length === 0) {
+    if (!selectedFile || !lesson) {
       setMessage(
-        adminMessage,
-        onlyMissing
-          ? "All items in this lesson already have saved audio."
-          : "There are no items to generate.",
-        false
+        $("admin-message"),
+        "Select a lesson and its generated ZIP file.",
+        true
       );
       return;
     }
 
-    if (!onlyMissing) {
+    if (selectedFile.size > MAX_ZIP_BYTES) {
+      setMessage(
+        $("admin-message"),
+        "The ZIP file is too large for this browser importer.",
+        true
+      );
+      return;
+    }
+
+    const replaceCount = items.filter(item => item.tts_audio_path).length;
+
+    if (replaceCount > 0) {
       const confirmed = window.confirm(
-        `Regenerate audio for all ${targets.length} items in ` +
-        `"${lesson.title}"? Existing audio will be replaced after each ` +
-        "new file is generated and uploaded successfully."
+        `This package contains all ${items.length} active items. ` +
+        `It will replace audio for ${replaceCount} item(s) that already ` +
+        "have regular audio. Continue?"
       );
 
       if (!confirmed) return;
     }
 
-    clearPreview();
-    batchIsRunning = true;
-    setBatchButtonsDisabled(true);
-    renderItems();
+    packageIsImporting = true;
+    setImportControlsDisabled(true);
+    setMessage(
+      $("admin-message"),
+      "Opening ZIP and validating the complete package..."
+    );
 
-    let succeeded = 0;
+    let imported = 0;
     const failures = [];
 
     try {
-      for (let index = 0; index < targets.length; index++) {
-        const item = targets[index];
+      const zip = await JSZip.loadAsync(selectedFile, {
+        checkCRC32: true,
+        createFolders: false
+      });
+
+      const manifestFile = zip.file("manifest.json");
+      if (!manifestFile) {
+        throw new Error("ZIP is missing manifest.json.");
+      }
+
+      if (getEntrySize(manifestFile) > MAX_MANIFEST_BYTES) {
+        throw new Error("The ZIP manifest is too large.");
+      }
+
+      let manifest;
+      try {
+        manifest = JSON.parse(await manifestFile.async("string"));
+      } catch (error) {
+        throw new Error(`Could not read ZIP manifest: ${error.message || error}`);
+      }
+
+      const currentById = validatePackageManifest(manifest, lesson);
+      validateZipFileNames(zip, manifest);
+      await preflightPackage(zip, manifest);
+
+      for (let index = 0; index < manifest.items.length; index++) {
+        const entry = manifest.items[index];
+        const item = currentById.get(String(entry.item_id));
 
         setMessage(
-          adminMessage,
-          `Generating ${index + 1} of ${targets.length}: ` +
-          `"${item.target_de}"...`
+          $("admin-message"),
+          `Uploading ${index + 1} of ${manifest.items.length}: ` +
+          `${item.target_de}...`
         );
 
         try {
-          const blob = await generateAudio(item, apiKey);
-          await uploadAudioAndUpdateItem(item, blob);
-          succeeded++;
-          renderItems();
-        } catch (error) {
-          console.error(
-            `Generation failed for "${item.target_de}":`,
-            error
+          const [normalBytes, slowBytes] = await Promise.all([
+            readWavFromZip(zip, entry.regular_file),
+            readWavFromZip(zip, entry.slow_file)
+          ]);
+
+          await uploadItemAudio(
+            item,
+            new Blob([normalBytes], { type: "audio/wav" }),
+            new Blob([slowBytes], { type: "audio/wav" })
           );
 
-          failures.push({
-            word: item.target_de,
-            message: error.message || String(error)
-          });
+          await Promise.all([
+            logTtsUsage(item.id, entry.regular_usage),
+            logTtsUsage(item.id, entry.slow_usage)
+          ]);
+
+          imported++;
+          renderItems();
+        } catch (error) {
+          console.error(`Could not import item ${item.id}:`, error);
+          failures.push(
+            `${item.target_de || item.id}: ${error.message || String(error)}`
+          );
         }
       }
+
+      if (failures.length) {
+        setMessage(
+          $("admin-message"),
+          `Imported ${imported} of ${manifest.items.length} item(s). ` +
+          `Failed item(s):\n${failures.join("\n")}`,
+          true
+        );
+      } else {
+        setMessage(
+          $("admin-message"),
+          `Imported regular and slow audio for ${imported} item(s).`
+        );
+      }
+    } catch (error) {
+      console.error("Could not import generated audio ZIP:", error);
+
+      const partialText = imported
+        ? ` ${imported} item(s) were already imported before the error.`
+        : "";
+
+      setMessage(
+        $("admin-message"),
+        `${error.message || String(error)}${partialText}`,
+        true
+      );
     } finally {
-      batchIsRunning = false;
-      setBatchButtonsDisabled(false);
+      packageIsImporting = false;
+      setImportControlsDisabled(false);
       renderItems();
     }
-
-    if (failures.length === 0) {
-      setMessage(
-        adminMessage,
-        `Finished. Generated and saved ${succeeded} audio file(s).`,
-        false
-      );
-      return;
-    }
-
-    const summary = failures
-      .map(failure => `${failure.word}: ${failure.message}`)
-      .join("\n");
-
-    setMessage(
-      adminMessage,
-      `Finished with ${succeeded} successful item(s) and ` +
-      `${failures.length} failure(s):\n${summary}`,
-      true
-    );
   }
 
-  document
-    .getElementById("generate-missing-button")
-    .addEventListener("click", () => {
-      runBatchGeneration({ onlyMissing: true });
-    });
+  $("login-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    setMessage($("login-message"), "Signing in...");
 
-  document
-    .getElementById("regenerate-all-button")
-    .addEventListener("click", () => {
-      runBatchGeneration({ onlyMissing: false });
-    });
-
-  document
-    .getElementById("login-form")
-    .addEventListener("submit", async event => {
-      event.preventDefault();
-      setMessage(loginMessage, "Signing in...");
-
-      const code = document
-        .getElementById("access-code")
-        .value
-        .trim()
-        .toLowerCase();
-
-      if (!code) return;
-
-      const { data, error } = await supabaseClient.auth
-        .signInWithPassword({
-          email: `${code}@malagasy.local`,
-          password: code
-        });
-
-      if (error) {
-        console.error(error);
-        setMessage(loginMessage, "Invalid access code.", true);
-        return;
-      }
-
-      try {
-        await enterAdmin(data.user);
-      } catch (adminError) {
-        console.error(adminError);
-        await supabaseClient.auth.signOut();
-        setMessage(loginMessage, adminError.message, true);
-      }
-    });
-
-  lessonSelect.addEventListener("change", async () => {
-    clearPreview();
-    await loadItems(lessonSelect.value);
+    try {
+      await signIn($("access-code").value);
+      setMessage($("login-message"), "");
+    } catch (error) {
+      console.error(error);
+      setMessage(
+        $("login-message"),
+        error.message || "Sign-in failed.",
+        true
+      );
+    }
   });
 
-  document
-    .getElementById("logout-button")
-    .addEventListener("click", async () => {
-      document.getElementById("api-key").value = "";
-      clearPreview();
-      await supabaseClient.auth.signOut();
-      location.reload();
-    });
+  $("lesson-select").addEventListener("change", async () => {
+    $("package-file").value = "";
+    $("import-package-button").disabled = true;
+    await loadItems($("lesson-select").value);
+  });
+
+  $("refresh-items-button").addEventListener("click", async () => {
+    $("package-file").value = "";
+    $("import-package-button").disabled = true;
+    await loadItems($("lesson-select").value);
+  });
+
+  $("download-manifest-button").addEventListener(
+    "click",
+    downloadManifest
+  );
+
+  $("package-file").addEventListener("change", () => {
+    $("import-package-button").disabled =
+      packageIsImporting || !$("package-file").files.length;
+  });
+
+  $("import-package-button").addEventListener(
+    "click",
+    importAudioPackage
+  );
+
+  $("logout-button").addEventListener("click", async () => {
+    await supabaseClient.auth.signOut();
+    location.reload();
+  });
 
   async function restoreSession() {
     const { data, error } = await supabaseClient.auth.getSession();
@@ -1002,7 +1075,11 @@
     } catch (adminError) {
       console.error(adminError);
       await supabaseClient.auth.signOut();
-      setMessage(loginMessage, adminError.message, true);
+      setMessage(
+        $("login-message"),
+        adminError.message || "Admin access unavailable.",
+        true
+      );
     }
   }
 
