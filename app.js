@@ -27,6 +27,7 @@ const RECORDING_CHUNK_MS = 100;
 const RECORDING_CHUNK_GRACE_MS = 250;
 const MAX_TEST_STARTS = 5;
 const DEFAULT_LESSON_BONUS_ARIARY = 2500;
+const SLOW_AUDIO_CHECK_CONCURRENCY = 6;
 
 const AUDIO_SAMPLE_RATE = 16000;
 
@@ -231,6 +232,8 @@ function setBusy(value) {
     value || Boolean(testRunState?.active) || wordCheckArmed;
   $("reveal-button").disabled = value;
   $("play-audio-button").disabled = value;
+  const slowAudioButton = $("play-slow-audio-button");
+  if (slowAudioButton) slowAudioButton.disabled = value;
   $("record-button").disabled = value;
   $("word-check-cancel-button").disabled = value;
   $("repeat-button").disabled = value;
@@ -594,6 +597,25 @@ async function loadLessons() {
   await loadItems(lessons[0].id);
 }
 
+async function mapWithConcurrency(values, concurrency, callback) {
+  const results = new Array(values.length);
+  let nextIndex = 0;
+
+  const workers = Array.from(
+    { length: Math.min(concurrency, values.length) },
+    async () => {
+      while (true) {
+        const index = nextIndex++;
+        if (index >= values.length) return;
+        results[index] = await callback(values[index], index);
+      }
+    }
+  );
+
+  await Promise.all(workers);
+  return results;
+}
+
 async function loadItems(lessonId) {
   if (testRunState?.active || wordCheckArmed) {
     showMessage("Tsy azo ovaina ny lesona mandritra ny fitsapana.", true);
@@ -619,6 +641,10 @@ async function loadItems(lessonId) {
   }
 
   items = data || [];
+  await mapWithConcurrency(items, SLOW_AUDIO_CHECK_CONCURRENCY, async item => {
+    item.slow_audio_available = await checkSlowAudioExists(item);
+  });
+
   currentIndex = 0;
   testRunState = null;
   wordCheckArmed = false;
@@ -902,9 +928,61 @@ function updateWordCheckButton() {
     !item || isBusy || wordCheckArmed || Boolean(testRunState?.active);
 }
 
+function getSlowTtsPath(path) {
+  if (!path || !/\.wav$/i.test(path)) return null;
+  return path.replace(/\.wav$/i, "_slow.wav");
+}
+
 function getTtsUrl(path) {
   if (!path) return null;
   return supabaseClient.storage.from(TTS_BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+async function checkSlowAudioExists(item) {
+  const slowPath = getSlowTtsPath(item?.tts_audio_path);
+  if (!slowPath) return false;
+
+  const url = getTtsUrl(slowPath);
+  if (!url) return false;
+
+  try {
+    const head = await fetch(url, { method: "HEAD", cache: "no-store" });
+    if (head.ok) return true;
+    if (head.status === 404) return false;
+
+    // Supabase can return HTTP 400 for a missing public Storage object.
+    // Retry with a 1-byte Range GET so an existing file answers 206 without
+    // downloading the full WAV.
+    if (head.status === 400) {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: { Range: "bytes=0-0" },
+        cache: "no-store"
+      });
+
+      if (response.ok || response.status === 206) return true;
+      if (response.status === 404) return false;
+
+      const body = await response.text().catch(() => "");
+      if (/not found|does not exist|no such object/i.test(body)) {
+        return false;
+      }
+
+      console.warn(
+        `Could not verify slow audio for item ${item.id}: ` +
+        `HTTP ${response.status} ${body.slice(0, 200)}`
+      );
+      return false;
+    }
+
+    console.warn(
+      `Could not verify slow audio for item ${item.id}: HTTP ${head.status}`
+    );
+    return false;
+  } catch (error) {
+    console.warn(`Could not check slow audio for item ${item.id}:`, error);
+    return false;
+  }
 }
 
 function preloadTtsDuration(item) {
@@ -993,6 +1071,7 @@ async function waitForTtsDuration(item, maxWaitMs = TTS_METADATA_WAIT_MS) {
 
 function renderItem({ keepMessage = false } = {}) {
   const item = currentItem();
+  const slowAudioButton = $("play-slow-audio-button");
 
   $("translation").classList.add("hidden");
   $("translation").textContent = "";
@@ -1000,6 +1079,10 @@ function renderItem({ keepMessage = false } = {}) {
   $("recording-player").removeAttribute("src");
   $("tts-player").classList.add("hidden");
   $("tts-player").removeAttribute("src");
+  if (slowAudioButton) {
+    slowAudioButton.classList.add("hidden");
+    slowAudioButton.disabled = true;
+  }
   $("timer-panel").classList.add("hidden");
 
   usedTranslationForCurrentItem = false;
@@ -1018,6 +1101,7 @@ function renderItem({ keepMessage = false } = {}) {
     $("item-position").textContent = "";
     $("reveal-button").disabled = true;
     $("play-audio-button").disabled = true;
+    if (slowAudioButton) slowAudioButton.disabled = true;
     $("record-button").disabled = true;
     $("word-check-button").disabled = true;
     $("word-check-cancel-button").classList.add("hidden");
@@ -1041,6 +1125,7 @@ function renderItem({ keepMessage = false } = {}) {
     $("reveal-button").classList.add("hidden");
     $("translation").classList.add("hidden");
     $("play-audio-button").classList.add("hidden");
+    if (slowAudioButton) slowAudioButton.classList.add("hidden");
     $("tts-player").classList.add("hidden");
     $("word-check-button").classList.add("hidden");
     $("word-check-cancel-button").classList.add("hidden");
@@ -1057,6 +1142,7 @@ function renderItem({ keepMessage = false } = {}) {
     $("reveal-button").classList.add("hidden");
     $("translation").classList.add("hidden");
     $("play-audio-button").classList.add("hidden");
+    if (slowAudioButton) slowAudioButton.classList.add("hidden");
     $("tts-player").classList.add("hidden");
     $("word-check-button").classList.add("hidden");
     $("repeat-button").classList.add("hidden");
@@ -1081,6 +1167,10 @@ function renderItem({ keepMessage = false } = {}) {
     $("lesson-select").disabled = isBusy;
     $("reveal-button").disabled = isBusy;
     $("play-audio-button").disabled = isBusy || !item.tts_audio_path;
+    if (slowAudioButton) {
+      slowAudioButton.classList.toggle("hidden", !item.slow_audio_available);
+      slowAudioButton.disabled = isBusy || !item.slow_audio_available;
+    }
     $("record-button").disabled = isBusy;
     $("repeat-button").disabled = isBusy;
     $("skip-button").disabled = isBusy;
@@ -1139,6 +1229,31 @@ async function playTts() {
   } catch (error) {
     console.error(error);
     showMessage("Tsy nandeha ny feo. Tsindrio ny mpandefa feo.", true);
+  }
+}
+
+async function playSlowTts() {
+  const item = currentItem();
+  const slowPath = getSlowTtsPath(item?.tts_audio_path);
+  if (!slowPath || !item.slow_audio_available) {
+    showMessage("Tsy mbola misy feo miadana ho an'ity teny ity.", true);
+    return;
+  }
+  if (testRunState?.active || wordCheckArmed || recordingMode === "word_check") {
+    return;
+  }
+
+  const player = $("tts-player");
+  player.src = getTtsUrl(slowPath);
+  player.classList.remove("hidden");
+  usedAudioForCurrentItem = true;
+
+  await logEvent("tts_slow_played", item);
+  try {
+    await player.play();
+  } catch (error) {
+    console.error(error);
+    showMessage("Tsy nandeha ny feo miadana. Tsindrio ny mpandefa feo.", true);
   }
 }
 
@@ -1382,6 +1497,8 @@ function onWordCheckRecorderStarted(item, limitMs) {
   $("word-check-cancel-button").classList.add("hidden");
   $("reveal-button").classList.add("hidden");
   $("play-audio-button").classList.add("hidden");
+  const slowAudioButton = $("play-slow-audio-button");
+  if (slowAudioButton) slowAudioButton.classList.add("hidden");
   $("translation").classList.add("hidden");
   $("tts-player").classList.add("hidden");
   $("stop-button").classList.remove("hidden");
@@ -1502,6 +1619,8 @@ function stopMediaTracks() {
 }
 
 function resetRecordingUi() {
+  const slowAudioButton = $("play-slow-audio-button");
+
   $("stop-button").classList.add("hidden");
   $("record-button").classList.remove("hidden");
   $("word-check-cancel-button").classList.add("hidden");
@@ -1511,6 +1630,7 @@ function resetRecordingUi() {
     $("word-check-button").classList.add("hidden");
     $("reveal-button").classList.add("hidden");
     $("play-audio-button").classList.add("hidden");
+    if (slowAudioButton) slowAudioButton.classList.add("hidden");
     $("repeat-button").classList.add("hidden");
     $("skip-button").classList.add("hidden");
     $("record-button").textContent = "Handray feo (Fitsapana)";
@@ -1518,6 +1638,11 @@ function resetRecordingUi() {
     $("word-check-button").classList.remove("hidden");
     $("reveal-button").classList.remove("hidden");
     $("play-audio-button").classList.remove("hidden");
+    if (slowAudioButton) {
+      const hasSlowAudio = Boolean(currentItem()?.slow_audio_available);
+      slowAudioButton.classList.toggle("hidden", !hasSlowAudio);
+      slowAudioButton.disabled = isBusy || !hasSlowAudio;
+    }
     $("repeat-button").classList.remove("hidden");
     $("skip-button").classList.remove("hidden");
     $("record-button").textContent = "Handray feo sy hanombana";
@@ -2294,7 +2419,7 @@ async function getNextAttemptNumber(itemId, mode) {
 async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
   const isTranscriptTask = task === "transcription";
 
-    const prompt = isTranscriptTask
+  const prompt = isTranscriptTask
     ? "Die Aufnahme stammt von einem Deutschlernenden und enthält ein " +
       "deutsches Wort, eine Wortfolge oder einen ganzen (auch komplexen) " +
       "deutschen Satz. Konzentriere dich auf die Hauptstimme im " +
@@ -2319,7 +2444,7 @@ async function requestAudioOnlyTask({ apiKey, base64Audio, model, task }) {
       "intelligible speech is audible in the foreground, return an empty " +
       "string. Respond solely as JSON with the field ipa, with no " +
       "slashes, explanation, or markdown.";
-  
+
   const response = await fetch(PRONUNCIATION_ENDPOINT, {
     method: "POST",
     headers: {
@@ -2440,7 +2565,7 @@ async function callAudioOnlyTask({ apiKey, wavBlob, task }) {
 }
 
 async function comparePronunciationWithLuna({ apiKey, target, ipa }) {
-    const prompt =
+  const prompt =
     "Prüfe, ob die angegebene IPA-Lautfolge eine gut verständliche und " +
     "akzeptable Aussprache eines Deutschlernenden für das deutsche Zielwort " +
     "oder den Zielsatz darstellt. Du erhältst kein Audio. Bewerte nur die " +
@@ -2772,6 +2897,7 @@ $("lesson-select").addEventListener("change", async event => {
 
 $("reveal-button").addEventListener("click", revealTranslation);
 $("play-audio-button").addEventListener("click", playTts);
+$("play-slow-audio-button")?.addEventListener("click", playSlowTts);
 
 $("record-button").addEventListener("click", () => {
   if (testRunState?.active) {
