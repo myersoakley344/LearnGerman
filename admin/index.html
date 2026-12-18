@@ -357,10 +357,48 @@
     return output;
   }
 
-  async function publicObjectExists(path) {
+    async function publicObjectExists(path) {
     const url = getPublicAudioUrl(path);
 
+    async function check(response) {
+      if (response.ok || response.status === 206) {
+        return true;
+      }
+
+      if (response.status === 404) {
+        return false;
+      }
+
+      const body = await response.text().catch(() => "");
+      let detail = body;
+
+      try {
+        const parsed = JSON.parse(body);
+        detail = [
+          parsed.message,
+          parsed.error,
+          parsed.statusCode
+        ].filter(Boolean).join(" ");
+      } catch {
+        // Keep the response text as the diagnostic.
+      }
+
+      if (
+        response.status === 400 &&
+        /not found|does not exist|no such object/i.test(detail)
+      ) {
+        return false;
+      }
+
+      return {
+        error:
+          `HTTP ${response.status}` +
+          (detail ? `: ${detail.slice(0, 300)}` : "")
+      };
+    }
+
     let response;
+
     try {
       response = await fetch(url, {
         method: "HEAD",
@@ -369,16 +407,46 @@
     } catch (error) {
       throw new Error(
         `Could not check Storage object "${path}". ` +
-        `Check browser access and Storage CORS. ${error.message || error}`
+        `Check network access and Storage CORS. ${error.message || error}`
       );
     }
 
-    if (response.ok) return true;
-    if (response.status === 404) return false;
+    const headResult = await check(response);
+    if (typeof headResult === "boolean") return headResult;
+
+    // Some Storage responses use HTTP 400 for a missing object, and HEAD
+    // responses may not include the JSON error body. Retry with a tiny GET
+    // so the response can identify "Object not found".
+    if (response.status === 400) {
+      try {
+        const rangeResponse = await fetch(url, {
+          method: "GET",
+          headers: { Range: "bytes=0-0" },
+          cache: "no-store"
+        });
+
+        const rangeResult = await check(rangeResponse);
+        if (typeof rangeResult === "boolean") return rangeResult;
+
+        throw new Error(
+          `Could not check Storage object "${path}" ` +
+          `(${rangeResult.error}).`
+        );
+      } catch (error) {
+        if (error instanceof Error && error.message.includes(path)) {
+          throw error;
+        }
+
+        throw new Error(
+          `Could not check Storage object "${path}". ` +
+          `${error.message || error}`
+        );
+      }
+    }
 
     throw new Error(
       `Could not check Storage object "${path}" ` +
-      `(HTTP ${response.status}).`
+      `(${headResult.error}).`
     );
   }
 
