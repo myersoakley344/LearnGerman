@@ -28,7 +28,7 @@
 
     main {
       width: 100%;
-      max-width: 760px;
+      max-width: 800px;
       margin: 0 auto;
     }
 
@@ -195,19 +195,19 @@
     <section class="card">
       <h1>Generate and import TTS audio</h1>
       <p class="muted">
-        Select a lesson and download its generation manifest. A local script
-        will use it to generate regular and slow German TTS, apply the
-        half-speed Rubber Band filter to the slow recording, and package both
-        WAV files per item in a ZIP. Import that ZIP here to upload the audio
-        to Supabase.
+        For one lesson, download a manifest for every active item; importing
+        its ZIP replaces the audio for those items. To prepare only missing
+        regular or slow audio across all lessons, choose the all-lessons option.
+        Run the local Python script to generate the requested WAV files and
+        package them in a ZIP, then import that ZIP here.
       </p>
 
-      <label for="lesson-select">Lesson</label>
+      <label for="lesson-select">Lesson or generation scope</label>
       <select id="lesson-select"></select>
 
       <div class="stack" style="margin-top: 12px;">
         <button id="refresh-items-button" class="secondary" type="button">
-          Refresh lesson items
+          Refresh items and audio status
         </button>
 
         <button id="download-manifest-button" class="primary" type="button">
@@ -231,8 +231,13 @@
         </button>
       </div>
 
-      <div id="admin-message" class="message" role="status" aria-live="polite">
-      </div>
+      <div
+        id="admin-message"
+        class="message"
+        role="status"
+        aria-live="polite"
+      ></div>
+
       <div id="items-list"></div>
     </section>
   </section>
@@ -249,15 +254,17 @@
 
   const STORAGE_BUCKET = "learn-tts";
   const TTS_MODEL = "google/gemini-3.8-flash-tts";
-  const PACKAGE_FORMAT = "learngerman-tts-package-v1";
+  const ALL_MISSING_VALUE = "__all_missing__";
+
   const GENERATION_MANIFEST_FORMAT =
     "learngerman-tts-generation-manifest-v1";
+  const PACKAGE_FORMAT = "learngerman-tts-package-v1";
 
-  // ZIP safety limits. Adjust if your lesson audio packages are larger.
   const MAX_ZIP_BYTES = 300 * 1024 * 1024;
   const MAX_PACKAGE_BYTES = 500 * 1024 * 1024;
   const MAX_WAV_BYTES = 20 * 1024 * 1024;
-  const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+  const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
+  const AUDIO_CHECK_CONCURRENCY = 6;
 
   const supabaseClient = window.supabase.createClient(
     SUPABASE_URL,
@@ -283,8 +290,21 @@
     return element;
   }
 
+  function safeItemId(value) {
+    const id = String(value || "");
+    return /^[A-Za-z0-9_-]+$/.test(id) ? id : null;
+  }
+
   function getSlowAudioPath(path) {
     if (!path) return null;
+
+    if (!/\.wav$/i.test(path)) {
+      throw new Error(
+        `Cannot determine the slow-audio path for "${path}"; ` +
+        "the regular audio path must end in .wav."
+      );
+    }
+
     return path.replace(/\.wav$/i, "_slow.wav");
   }
 
@@ -297,6 +317,120 @@
       .publicUrl;
   }
 
+  async function fetchAllRows(buildQuery) {
+    const pageSize = 1000;
+    const rows = [];
+    let offset = 0;
+
+    while (true) {
+      const { data, error } = await buildQuery()
+        .range(offset, offset + pageSize - 1);
+
+      if (error) throw error;
+
+      const page = data || [];
+      rows.push(...page);
+
+      if (page.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return rows;
+  }
+
+  async function mapWithConcurrency(values, concurrency, callback) {
+    const output = new Array(values.length);
+    let nextIndex = 0;
+
+    const workers = Array.from(
+      { length: Math.min(concurrency, values.length) },
+      async () => {
+        while (true) {
+          const index = nextIndex++;
+          if (index >= values.length) return;
+          output[index] = await callback(values[index], index);
+        }
+      }
+    );
+
+    await Promise.all(workers);
+    return output;
+  }
+
+  async function publicObjectExists(path) {
+    const url = getPublicAudioUrl(path);
+
+    let response;
+    try {
+      response = await fetch(url, {
+        method: "HEAD",
+        cache: "no-store"
+      });
+    } catch (error) {
+      throw new Error(
+        `Could not check Storage object "${path}". ` +
+        `Check browser access and Storage CORS. ${error.message || error}`
+      );
+    }
+
+    if (response.ok) return true;
+    if (response.status === 404) return false;
+
+    throw new Error(
+      `Could not check Storage object "${path}" ` +
+      `(HTTP ${response.status}).`
+    );
+  }
+
+  async function addAudioAvailability(sourceItems) {
+    let checked = 0;
+
+    return mapWithConcurrency(
+      sourceItems,
+      AUDIO_CHECK_CONCURRENCY,
+      async item => {
+        const regularPath = item.tts_audio_path || null;
+
+        if (!regularPath) {
+          checked++;
+          if (checked % 20 === 0 || checked === sourceItems.length) {
+            setMessage(
+              $("admin-message"),
+              `Checking audio files: ${checked} of ${sourceItems.length}...`
+            );
+          }
+
+          return {
+            ...item,
+            regular_exists: false,
+            slow_exists: false
+          };
+        }
+
+        const slowPath = getSlowAudioPath(regularPath);
+        const [regularExists, slowExists] = await Promise.all([
+          publicObjectExists(regularPath),
+          publicObjectExists(slowPath)
+        ]);
+
+        checked++;
+        if (checked % 20 === 0 || checked === sourceItems.length) {
+          setMessage(
+            $("admin-message"),
+            `Checking audio files: ${checked} of ${sourceItems.length}...`
+          );
+        }
+
+        return {
+          ...item,
+          regular_exists: regularExists,
+          slow_exists: slowExists,
+          slow_audio_path: slowPath
+        };
+      }
+    );
+  }
+
   function renderItems() {
     const container = $("items-list");
     container.replaceChildren();
@@ -306,9 +440,65 @@
         makeTextElement(
           "p",
           "muted",
-          "No active items were found for this lesson."
+          "No items are available for this selection."
         )
       );
+      return;
+    }
+
+    const allMissingMode =
+      $("lesson-select").value === ALL_MISSING_VALUE;
+
+    if (allMissingMode) {
+      const missing = items.filter(
+        item => !item.regular_exists || !item.slow_exists
+      );
+
+      const summary = makeTextElement(
+        "p",
+        "muted",
+        `${missing.length} item(s) need at least one audio version.`
+      );
+      container.appendChild(summary);
+
+      for (const item of missing.slice(0, 100)) {
+        const card = document.createElement("article");
+        card.className = "item";
+
+        const title = makeTextElement(
+          "h3",
+          "",
+          `${item.lesson_title} · ${item.order_index}. ${item.target_de}`
+        );
+
+        const parts = [];
+        parts.push(
+          `Regular: ${item.regular_exists ? "present" : "missing"}`
+        );
+        parts.push(
+          `Slow: ${item.slow_exists ? "present" : "missing"}`
+        );
+
+        const audioStatus = makeTextElement(
+          "div",
+          "muted",
+          parts.join(" · ")
+        );
+
+        card.append(title, audioStatus);
+        container.appendChild(card);
+      }
+
+      if (missing.length > 100) {
+        container.appendChild(
+          makeTextElement(
+            "p",
+            "muted",
+            `Showing the first 100 of ${missing.length} items needing audio.`
+          )
+        );
+      }
+
       return;
     }
 
@@ -328,7 +518,7 @@
         `Malagasy prompt: ${item.prompt_mg || ""}`
       );
 
-      const pathStatus = makeTextElement(
+      const status = makeTextElement(
         "div",
         "muted",
         item.tts_audio_path
@@ -336,7 +526,7 @@
           : "No regular audio saved."
       );
 
-      card.append(title, prompt, pathStatus);
+      card.append(title, prompt, status);
 
       if (item.tts_audio_path) {
         const regularLabel = makeTextElement(
@@ -357,7 +547,7 @@
         const slowLabel = makeTextElement(
           "div",
           "muted",
-          "Slow audio (half speed)"
+          "Slow audio (half speed, if generated)"
         );
 
         const slowPlayer = document.createElement("audio");
@@ -436,339 +626,460 @@
 
   async function loadLessons() {
     setMessage($("admin-message"), "Loading lessons...");
-    $("lesson-select").disabled = true;
-    $("refresh-items-button").disabled = true;
-    $("download-manifest-button").disabled = true;
+    setSelectionControlsDisabled(true);
 
-    const { data, error } = await supabaseClient
-      .from("learn_lessons")
-      .select("id, slug, title, order_index")
-      .order("order_index");
+    try {
+      const { data, error } = await supabaseClient
+        .from("learn_lessons")
+        .select("id, slug, title, order_index")
+        .order("order_index");
 
-    if (error) {
+      if (error) throw error;
+
+      lessons = data || [];
+      const select = $("lesson-select");
+      select.replaceChildren();
+
+      const allOption = document.createElement("option");
+      allOption.value = ALL_MISSING_VALUE;
+      allOption.textContent = "All lessons — missing audio only";
+      select.appendChild(allOption);
+
+      for (const lesson of lessons) {
+        const option = document.createElement("option");
+        option.value = lesson.id;
+        option.textContent =
+          `${lesson.order_index}. ${lesson.title}`;
+        select.appendChild(option);
+      }
+
+      if (!lessons.length) {
+        items = [];
+        renderItems();
+        setMessage($("admin-message"), "No lessons found.", true);
+        setSelectionControlsDisabled(false);
+        return;
+      }
+
+      select.value = ALL_MISSING_VALUE;
+      await loadItems(ALL_MISSING_VALUE);
+    } catch (error) {
       console.error("Could not load lessons:", error);
-      setMessage($("admin-message"), error.message, true);
-      return;
+      setMessage(
+        $("admin-message"),
+        error.message || String(error),
+        true
+      );
+      setSelectionControlsDisabled(false);
     }
-
-    lessons = data || [];
-    const select = $("lesson-select");
-    select.replaceChildren();
-
-    for (const lesson of lessons) {
-      const option = document.createElement("option");
-      option.value = lesson.id;
-      option.textContent = `${lesson.order_index}. ${lesson.title}`;
-      select.appendChild(option);
-    }
-
-    if (!lessons.length) {
-      items = [];
-      renderItems();
-      setMessage($("admin-message"), "No lessons found.", true);
-      select.disabled = true;
-      return;
-    }
-
-    select.disabled = false;
-    $("refresh-items-button").disabled = false;
-
-    await loadItems(select.value);
   }
 
-  async function loadItems(lessonId) {
-    if (!lessonId) {
-      items = [];
-      renderItems();
-      return;
-    }
-
-    $("lesson-select").disabled = true;
-    $("refresh-items-button").disabled = true;
-    $("download-manifest-button").disabled = true;
-    $("import-package-button").disabled = true;
-    setMessage($("admin-message"), "Loading active lesson items...");
-
-    const { data, error } = await supabaseClient
-      .from("learn_items")
-      .select(
-        "id, lesson_id, order_index, prompt_mg, target_de, tts_audio_path"
-      )
-      .eq("lesson_id", lessonId)
-      .eq("is_active", true)
-      .order("order_index")
-      .order("id");
-
-    $("lesson-select").disabled = false;
-    $("refresh-items-button").disabled = false;
-    $("download-manifest-button").disabled = false;
+  function setSelectionControlsDisabled(disabled) {
+    $("lesson-select").disabled = disabled || packageIsImporting;
+    $("refresh-items-button").disabled = disabled || packageIsImporting;
+    $("download-manifest-button").disabled = disabled || packageIsImporting;
+    $("package-file").disabled = packageIsImporting;
     $("import-package-button").disabled =
       packageIsImporting || !$("package-file").files.length;
+  }
 
-    if (error) {
+  async function fetchItemsForLesson(lesson) {
+    return fetchAllRows(() =>
+      supabaseClient
+        .from("learn_items")
+        .select(
+          "id, lesson_id, order_index, prompt_mg, target_de, tts_audio_path"
+        )
+        .eq("lesson_id", lesson.id)
+        .eq("is_active", true)
+        .order("order_index")
+        .order("id")
+    ).then(rows =>
+      rows.map(item => ({
+        ...item,
+        lesson_slug: lesson.slug,
+        lesson_title: lesson.title
+      }))
+    );
+  }
+
+  async function fetchItemsForAllLessons() {
+    const result = [];
+
+    for (const lesson of lessons) {
+      const lessonItems = await fetchItemsForLesson(lesson);
+      result.push(...lessonItems);
+    }
+
+    return result;
+  }
+
+  async function loadItems(scopeValue) {
+    if (!scopeValue) return;
+
+    setSelectionControlsDisabled(true);
+    $("package-file").value = "";
+    $("import-package-button").disabled = true;
+    items = [];
+    renderItems();
+
+    try {
+      let loadedItems;
+
+      if (scopeValue === ALL_MISSING_VALUE) {
+        setMessage(
+          $("admin-message"),
+          "Loading active items across all lessons..."
+        );
+        loadedItems = await fetchItemsForAllLessons();
+
+        setMessage(
+          $("admin-message"),
+          `Checking regular and slow files for ${loadedItems.length} item(s)...`
+        );
+        items = await addAudioAvailability(loadedItems);
+      } else {
+        const lesson = lessons.find(value => value.id === scopeValue);
+
+        if (!lesson) {
+          throw new Error("The selected lesson could not be found.");
+        }
+
+        setMessage(
+          $("admin-message"),
+          `Loading active items for "${lesson.title}"...`
+        );
+        loadedItems = await fetchItemsForLesson(lesson);
+
+        items = loadedItems.map(item => ({
+          ...item,
+          regular_exists: Boolean(item.tts_audio_path),
+          slow_exists: false
+        }));
+      }
+
+      renderItems();
+      setMessage(
+        $("admin-message"),
+        scopeValue === ALL_MISSING_VALUE
+          ? `${items.length} active item(s) scanned across ${lessons.length} lesson(s).`
+          : `${items.length} active item(s) loaded.`
+      );
+    } catch (error) {
       console.error("Could not load lesson items:", error);
       items = [];
       renderItems();
-      setMessage($("admin-message"), error.message, true);
-      return;
+      setMessage(
+        $("admin-message"),
+        error.message || String(error),
+        true
+      );
+    } finally {
+      setSelectionControlsDisabled(false);
+      $("import-package-button").disabled =
+        packageIsImporting || !$("package-file").files.length;
+    }
+  }
+
+  function manifestEntryForItem(item, allMissingMode) {
+    const itemId = safeItemId(item.id);
+
+    if (!itemId) {
+      throw new Error(
+        `Item ID "${item.id}" is not safe for use in package filenames.`
+      );
     }
 
-    items = data || [];
-    renderItems();
-    setMessage(
-      $("admin-message"),
-      `${items.length} active item(s) loaded.`
-    );
+    const generateRegular = allMissingMode
+      ? !item.regular_exists
+      : true;
+
+    const generateSlow = allMissingMode
+      ? !item.slow_exists
+      : true;
+
+    // If there's no regular path, a slow companion cannot be addressed,
+    // so ask the local generator to create both files.
+    const finalGenerateSlow =
+      !item.tts_audio_path && generateRegular
+        ? true
+        : generateSlow;
+
+    if (!generateRegular && !finalGenerateSlow) return null;
+
+    return {
+      item_id: itemId,
+      lesson_id: item.lesson_id,
+      lesson_slug: item.lesson_slug,
+      order_index: item.order_index,
+      target_de: item.target_de,
+      existing_tts_audio_path: item.tts_audio_path || null,
+      existing_slow_audio_path:
+        item.tts_audio_path
+          ? getSlowAudioPath(item.tts_audio_path)
+          : null,
+      existing_regular_exists: Boolean(item.regular_exists),
+      existing_slow_exists: Boolean(item.slow_exists),
+      generate_regular: generateRegular,
+      generate_slow: finalGenerateSlow,
+      regular_file: generateRegular
+        ? `regular/${itemId}.wav`
+        : null,
+      slow_file: finalGenerateSlow
+        ? `slow/${itemId}.wav`
+        : null
+    };
   }
 
   function downloadManifest() {
-    const lesson = lessons.find(
-      value => value.id === $("lesson-select").value
-    );
+    try {
+      const scopeValue = $("lesson-select").value;
+      const allMissingMode = scopeValue === ALL_MISSING_VALUE;
+      const lesson = lessons.find(value => value.id === scopeValue);
 
-    if (!lesson) {
-      setMessage($("admin-message"), "Select a lesson first.", true);
-      return;
-    }
+      if (!allMissingMode && !lesson) {
+        throw new Error("Select a lesson first.");
+      }
 
-    if (!items.length) {
+      if (!items.length) {
+        throw new Error("There are no active items to include.");
+      }
+
+      const entries = items
+        .map(item => manifestEntryForItem(item, allMissingMode))
+        .filter(Boolean);
+
+      if (!entries.length) {
+        setMessage(
+          $("admin-message"),
+          "All active items already have both audio versions."
+        );
+        return;
+      }
+
+      const normalCount = entries.filter(
+        entry => entry.generate_regular
+      ).length;
+      const slowCount = entries.filter(
+        entry => entry.generate_slow
+      ).length;
+
+      if (!allMissingMode) {
+        const existingCount = items.filter(
+          item => item.tts_audio_path
+        ).length;
+
+        if (existingCount > 0) {
+          const confirmed = window.confirm(
+            `This manifest contains all ${items.length} active items. ` +
+            `${existingCount} already have audio and will be replaced ` +
+            "when the generated ZIP is imported. Continue?"
+          );
+
+          if (!confirmed) return;
+        }
+      }
+
+      const manifest = {
+        format: GENERATION_MANIFEST_FORMAT,
+        created_at: new Date().toISOString(),
+        scope: allMissingMode ? "all_missing" : "lesson",
+        lesson_id: allMissingMode ? null : lesson.id,
+        lesson_slug: allMissingMode ? null : lesson.slug,
+        lesson_title: allMissingMode ? null : lesson.title,
+        items: entries
+      };
+
+      const blob = new Blob(
+        [JSON.stringify(manifest, null, 2)],
+        { type: "application/json" }
+      );
+
+      const safeName = allMissingMode
+        ? "all_lessons_missing_tts_manifest.json"
+        : `${String(lesson.slug || "lesson").replace(
+            /[^a-z0-9_-]+/gi,
+            "_"
+          )}_tts_manifest.json`;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = safeName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
       setMessage(
         $("admin-message"),
-        "There are no active items to include in a manifest.",
+        `Manifest downloaded: ${entries.length} item(s), ` +
+        `${normalCount} regular file(s), ${slowCount} slow file(s) requested.`
+      );
+    } catch (error) {
+      console.error("Could not download manifest:", error);
+      setMessage(
+        $("admin-message"),
+        error.message || String(error),
         true
       );
-      return;
     }
-
-    const existingCount = items.filter(item => item.tts_audio_path).length;
-
-    if (existingCount > 0) {
-      const confirmed = window.confirm(
-        `This manifest contains all ${items.length} active items. ` +
-        `${existingCount} already have regular audio and will be replaced ` +
-        "when their new package is imported. Continue?"
-      );
-
-      if (!confirmed) return;
-    }
-
-    const manifest = {
-      format: GENERATION_MANIFEST_FORMAT,
-      created_at: new Date().toISOString(),
-      lesson: {
-        id: lesson.id,
-        slug: lesson.slug,
-        title: lesson.title
-      },
-      items: items.map(item => ({
-        item_id: item.id,
-        lesson_id: item.lesson_id,
-        order_index: item.order_index,
-        target_de: item.target_de,
-        existing_tts_audio_path: item.tts_audio_path || null
-      }))
-    };
-
-    const blob = new Blob(
-      [JSON.stringify(manifest, null, 2)],
-      { type: "application/json" }
-    );
-
-    const safeSlug = String(lesson.slug || "lesson")
-      .replace(/[^a-z0-9_-]+/gi, "_");
-
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${safeSlug}_tts_manifest.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-    setMessage(
-      $("admin-message"),
-      `Downloaded a manifest for ${items.length} item(s).`
-    );
-  }
-
-  function setImportControlsDisabled(disabled) {
-    $("lesson-select").disabled = disabled;
-    $("refresh-items-button").disabled = disabled;
-    $("download-manifest-button").disabled = disabled;
-    $("package-file").disabled = disabled;
-    $("import-package-button").disabled =
-      disabled || !$("package-file").files.length;
-  }
-
-  function getEntrySize(entry) {
-    return Number(entry?._data?.uncompressedSize) || 0;
   }
 
   function decodeAscii(bytes, start, end) {
     return String.fromCharCode(...bytes.subarray(start, end));
   }
 
-  async function readWavFromZip(zip, filename) {
+  async function getZipFileBytes(zip, filename, maxBytes) {
     const file = zip.file(filename);
 
     if (!file) {
       throw new Error(`ZIP is missing ${filename}.`);
     }
 
-    const declaredSize = getEntrySize(file);
-
-    if (declaredSize > MAX_WAV_BYTES) {
-      throw new Error(`${filename} is larger than the permitted WAV size.`);
-    }
-
     const bytes = await file.async("uint8array");
 
-    if (
-      bytes.length < 44 ||
-      bytes.length > MAX_WAV_BYTES ||
-      decodeAscii(bytes, 0, 4) !== "RIFF" ||
-      decodeAscii(bytes, 8, 12) !== "WAVE"
-    ) {
-      throw new Error(`${filename} is not a valid WAV file.`);
+    if (bytes.length > maxBytes) {
+      throw new Error(`${filename} exceeds the permitted file size.`);
     }
 
     return bytes;
   }
 
-  function safeItemId(value) {
-    const id = String(value || "");
-    if (!id || !/^[a-z0-9_-]+$/i.test(id)) return null;
-    return id;
+  async function readWavFromZip(zip, filename) {
+    const bytes = await getZipFileBytes(zip, filename, MAX_WAV_BYTES);
+
+    if (
+      bytes.length < 44 ||
+      decodeAscii(bytes, 0, 4) !== "RIFF" ||
+      decodeAscii(bytes, 8, 12) !== "WAVE"
+    ) {
+      throw new Error(`${filename} is not a valid RIFF/WAVE file.`);
+    }
+
+    return bytes;
   }
 
-  function validatePackageManifest(manifest, lesson) {
-    if (!manifest || manifest.format !== PACKAGE_FORMAT) {
-      throw new Error("Unsupported audio ZIP package format.");
-    }
+  function validateManifestEntry(entry, currentById, seen) {
+    const itemId = safeItemId(entry?.item_id);
+    const item = itemId ? currentById.get(itemId) : null;
 
-    if (manifest.lesson_id !== lesson.id) {
-      throw new Error("This ZIP was generated for a different lesson.");
-    }
-
-    if (!Array.isArray(manifest.items) || manifest.items.length !== items.length) {
+    if (!item || seen.has(itemId)) {
       throw new Error(
-        "The package item count does not match the selected lesson. " +
-        "Refresh the admin page and generate a new manifest."
+        `Unknown or duplicate item in ZIP manifest: ${itemId || "(missing ID)"}.`
       );
     }
 
-    const currentById = new Map(
-      items.map(item => [String(item.id), item])
-    );
-
-    const seen = new Set();
-
-    for (const entry of manifest.items) {
-      const itemId = safeItemId(entry?.item_id);
-      const item = itemId ? currentById.get(itemId) : null;
-
-      if (
-        !item ||
-        seen.has(itemId) ||
-        entry.lesson_id !== lesson.id ||
-        entry.target_de !== item.target_de ||
-        entry.regular_file !== `regular/${itemId}.wav` ||
-        entry.slow_file !== `slow/${itemId}.wav`
-      ) {
-        throw new Error(
-          `Package item mismatch or stale manifest for item ` +
-          `${itemId || "(missing ID)"}.`
-        );
-      }
-
-      seen.add(itemId);
+    if (
+      entry.lesson_id !== item.lesson_id ||
+      entry.lesson_slug !== item.lesson_slug ||
+      entry.target_de !== item.target_de
+    ) {
+      throw new Error(
+        `Item information is stale or does not match for ${itemId}. ` +
+        "Refresh and download a new manifest."
+      );
     }
 
-    if (seen.size !== items.length) {
-      throw new Error("The ZIP does not contain every active lesson item.");
+    if (
+      typeof entry.generate_regular !== "boolean" ||
+      typeof entry.generate_slow !== "boolean" ||
+      (!entry.generate_regular && !entry.generate_slow)
+    ) {
+      throw new Error(`Invalid generation flags for item ${itemId}.`);
     }
 
-    return currentById;
+    const expectedRegularFile = entry.generate_regular
+      ? `regular/${itemId}.wav`
+      : null;
+
+    const expectedSlowFile = entry.generate_slow
+      ? `slow/${itemId}.wav`
+      : null;
+
+    if (
+      (entry.regular_file || null) !== expectedRegularFile ||
+      (entry.slow_file || null) !== expectedSlowFile
+    ) {
+      throw new Error(`Unexpected package filenames for item ${itemId}.`);
+    }
+
+    if (
+      (entry.existing_tts_audio_path || null) !==
+      (item.tts_audio_path || null)
+    ) {
+      throw new Error(
+        `The saved audio path changed for item ${itemId}. ` +
+        "Refresh and download a new manifest."
+      );
+    }
+
+    seen.add(itemId);
+    return item;
   }
 
-  function validateZipFileNames(zip, manifest) {
-    const expected = new Set(["manifest.json"]);
+  function validateZipFiles(zip, manifest) {
+    const expectedFiles = new Set(["manifest.json"]);
+    const expectedDirectories = new Set(["regular/", "slow/"]);
 
-    for (const item of manifest.items) {
-      expected.add(item.regular_file);
-      expected.add(item.slow_file);
+    for (const entry of manifest.items) {
+      if (entry.regular_file) expectedFiles.add(entry.regular_file);
+      if (entry.slow_file) expectedFiles.add(entry.slow_file);
     }
 
-    const actualFiles = Object.values(zip.files).filter(file => !file.dir);
-    const directories = Object.values(zip.files).filter(file => file.dir);
+    const actualFiles = Object.values(zip.files).filter(
+      entry => !entry.dir
+    );
+    const actualDirectories = Object.values(zip.files).filter(
+      entry => entry.dir
+    );
 
-    if (actualFiles.length !== expected.size) {
+    if (actualFiles.length !== expectedFiles.size) {
       throw new Error(
-        "The ZIP contains missing or unexpected files. It must contain " +
-        "manifest.json and exactly two WAV files per item."
+        "The ZIP has a missing or unexpected file. It must contain " +
+        "manifest.json and exactly the WAV files requested in that manifest."
       );
     }
 
     for (const file of actualFiles) {
-      if (!expected.has(file.name)) {
+      if (!expectedFiles.has(file.name)) {
         throw new Error(`Unexpected file in ZIP: ${file.name}`);
       }
     }
 
-    for (const directory of directories) {
-      if (directory.name !== "regular/" && directory.name !== "slow/") {
+    for (const directory of actualDirectories) {
+      if (!expectedDirectories.has(directory.name)) {
         throw new Error(`Unexpected ZIP directory: ${directory.name}`);
       }
     }
   }
 
-  async function preflightPackage(zip, manifest) {
+  async function preflightWavs(zip, manifest) {
     let totalBytes = 0;
-
-    const manifestFile = zip.file("manifest.json");
-    if (!manifestFile) {
-      throw new Error("ZIP is missing manifest.json.");
-    }
-
-    if (getEntrySize(manifestFile) > MAX_MANIFEST_BYTES) {
-      throw new Error("The ZIP manifest is too large.");
-    }
 
     for (const entry of manifest.items) {
       for (const filename of [entry.regular_file, entry.slow_file]) {
-        const file = zip.file(filename);
+        if (!filename) continue;
 
-        if (!file) {
-          throw new Error(`ZIP is missing ${filename}.`);
-        }
+        const bytes = await readWavFromZip(zip, filename);
+        totalBytes += bytes.length;
 
-        const size = getEntrySize(file);
-        if (size > MAX_WAV_BYTES) {
-          throw new Error(`${filename} is larger than the permitted WAV size.`);
-        }
-
-        totalBytes += size;
         if (totalBytes > MAX_PACKAGE_BYTES) {
-          throw new Error("The uncompressed package exceeds the size limit.");
+          throw new Error(
+            "The expanded audio package exceeds the permitted size."
+          );
         }
       }
-    }
-
-    // Decode and validate every WAV before uploading any objects.
-    for (const entry of manifest.items) {
-      await readWavFromZip(zip, entry.regular_file);
-      await readWavFromZip(zip, entry.slow_file);
     }
   }
 
   async function logTtsUsage(itemId, usage) {
     if (!usage || !currentUser) return;
 
-    const rawCost = usage.cost;
-    const cost = rawCost === null || rawCost === undefined
-      ? null
-      : Number(rawCost);
+    const cost =
+      usage.cost === null || usage.cost === undefined
+        ? null
+        : Number(usage.cost);
 
     const { error } = await supabaseClient
       .from("learn_api_usage")
@@ -792,8 +1103,32 @@
     }
   }
 
-  async function uploadItemAudio(item, normalBlob, slowBlob) {
-    const lesson = lessons.find(value => value.id === item.lesson_id);
+  async function uploadNewObject(storage, path, blob) {
+    const { error } = await storage.upload(path, blob, {
+      contentType: "audio/wav",
+      upsert: false
+    });
+
+    if (error) {
+      throw new Error(`Upload failed for ${path}: ${error.message}`);
+    }
+  }
+
+  async function replaceObject(storage, path, blob) {
+    const { error } = await storage.upload(path, blob, {
+      contentType: "audio/wav",
+      upsert: true
+    });
+
+    if (error) {
+      throw new Error(`Upload failed for ${path}: ${error.message}`);
+    }
+  }
+
+  async function uploadItemAudio(item, entry, regularBlob, slowBlob) {
+    const lesson = lessons.find(
+      value => value.id === item.lesson_id
+    );
 
     if (!lesson) {
       throw new Error("Could not find the item's lesson.");
@@ -801,66 +1136,96 @@
 
     const itemId = safeItemId(item.id);
     if (!itemId) {
-      throw new Error("This item ID cannot be used safely in a storage path.");
+      throw new Error("The item ID is not safe for a storage path.");
     }
 
-    const version =
-      new Date().toISOString().replace(/[:.]/g, "-") +
-      "_" +
-      crypto.randomUUID().slice(0, 8);
-
-    const normalPath = `${lesson.slug}/${itemId}_${version}.wav`;
-    const slowPath = getSlowAudioPath(normalPath);
     const storage = supabaseClient.storage.from(STORAGE_BUCKET);
+    const oldPath = item.tts_audio_path || null;
+    let newPath = oldPath;
+    let newSlowPath = oldPath
+      ? getSlowAudioPath(oldPath)
+      : null;
+    const uploadedPaths = [];
 
-    const normalResult = await storage.upload(normalPath, normalBlob, {
-      contentType: "audio/wav",
-      upsert: false
-    });
+    if (entry.generate_regular) {
+      const version =
+        new Date().toISOString().replace(/[:.]/g, "-") +
+        "_" +
+        crypto.randomUUID().slice(0, 8);
 
-    if (normalResult.error) {
-      throw new Error(
-        `Regular audio upload failed: ${normalResult.error.message}`
-      );
+      newPath =
+        `${lesson.slug}/${itemId}_${version}.wav`;
+      newSlowPath = getSlowAudioPath(newPath);
+
+      await uploadNewObject(storage, newPath, regularBlob);
+      uploadedPaths.push(newPath);
     }
 
-    const slowResult = await storage.upload(slowPath, slowBlob, {
-      contentType: "audio/wav",
-      upsert: false
-    });
+    try {
+      if (entry.generate_slow) {
+        if (entry.generate_regular) {
+          await uploadNewObject(storage, newSlowPath, slowBlob);
+          uploadedPaths.push(newSlowPath);
+        } else {
+          if (!newSlowPath) {
+            throw new Error(
+              "Cannot save slow audio because this item has no regular audio path."
+            );
+          }
 
-    if (slowResult.error) {
-      await storage.remove([normalPath]);
-      throw new Error(
-        `Slow audio upload failed: ${slowResult.error.message}`
-      );
-    }
+          await replaceObject(storage, newSlowPath, slowBlob);
+        }
+      } else if (entry.generate_regular && oldPath && item.slow_exists) {
+        const oldSlowPath = getSlowAudioPath(oldPath);
+        const { error } = await storage.copy(oldSlowPath, newSlowPath);
 
-    const { error: updateError } = await supabaseClient
-      .from("learn_items")
-      .update({ tts_audio_path: normalPath })
-      .eq("id", item.id)
-      .eq("lesson_id", item.lesson_id);
+        if (error) {
+          throw new Error(
+            `Could not keep the existing slow audio for this item: ` +
+            error.message
+          );
+        }
 
-    if (updateError) {
-      await storage.remove([normalPath, slowPath]);
-      throw new Error(
-        `Audio uploaded, but the item update failed: ${updateError.message}`
-      );
-    }
-
-    const oldPath = item.tts_audio_path;
-    item.tts_audio_path = normalPath;
-
-    if (oldPath && oldPath !== normalPath && !oldPath.includes("://")) {
-      const { error: removeError } = await storage.remove([
-        oldPath,
-        getSlowAudioPath(oldPath)
-      ]);
-
-      if (removeError) {
-        console.warn("Could not remove previous audio files:", removeError);
+        uploadedPaths.push(newSlowPath);
       }
+
+      if (entry.generate_regular) {
+        const { error: updateError } = await supabaseClient
+          .from("learn_items")
+          .update({ tts_audio_path: newPath })
+          .eq("id", item.id)
+          .eq("lesson_id", item.lesson_id);
+
+        if (updateError) {
+          throw new Error(
+            `Audio uploaded, but the item update failed: ${updateError.message}`
+          );
+        }
+
+        item.tts_audio_path = newPath;
+      }
+
+      if (entry.generate_regular && oldPath && oldPath !== newPath) {
+        const oldFiles = [oldPath, getSlowAudioPath(oldPath)];
+        const { error } = await storage.remove(oldFiles);
+
+        if (error) {
+          console.warn("Could not remove old audio objects:", error);
+        }
+      }
+
+      item.regular_exists = true;
+      item.slow_exists = true;
+      item.slow_audio_path = newSlowPath;
+    } catch (error) {
+      if (uploadedPaths.length) {
+        const { error: cleanupError } = await storage.remove(uploadedPaths);
+        if (cleanupError) {
+          console.warn("Could not clean up failed upload objects:", cleanupError);
+        }
+      }
+
+      throw error;
     }
   }
 
@@ -877,14 +1242,10 @@
     }
 
     const selectedFile = $("package-file").files[0];
-    const lesson = lessons.find(
-      value => value.id === $("lesson-select").value
-    );
-
-    if (!selectedFile || !lesson) {
+    if (!selectedFile) {
       setMessage(
         $("admin-message"),
-        "Select a lesson and its generated ZIP file.",
+        "Select the generated ZIP file first.",
         true
       );
       return;
@@ -899,23 +1260,11 @@
       return;
     }
 
-    const replaceCount = items.filter(item => item.tts_audio_path).length;
-
-    if (replaceCount > 0) {
-      const confirmed = window.confirm(
-        `This package contains all ${items.length} active items. ` +
-        `It will replace audio for ${replaceCount} item(s) that already ` +
-        "have regular audio. Continue?"
-      );
-
-      if (!confirmed) return;
-    }
-
     packageIsImporting = true;
-    setImportControlsDisabled(true);
+    setSelectionControlsDisabled(true);
     setMessage(
       $("admin-message"),
-      "Opening ZIP and validating the complete package..."
+      "Opening ZIP and validating its contents..."
     );
 
     let imported = 0;
@@ -932,46 +1281,172 @@
         throw new Error("ZIP is missing manifest.json.");
       }
 
-      if (getEntrySize(manifestFile) > MAX_MANIFEST_BYTES) {
-        throw new Error("The ZIP manifest is too large.");
-      }
+      const manifestBytes = await getZipFileBytes(
+        zip,
+        "manifest.json",
+        MAX_MANIFEST_BYTES
+      );
 
       let manifest;
       try {
-        manifest = JSON.parse(await manifestFile.async("string"));
+        manifest = JSON.parse(
+          new TextDecoder().decode(manifestBytes)
+        );
       } catch (error) {
-        throw new Error(`Could not read ZIP manifest: ${error.message || error}`);
+        throw new Error(
+          `Could not read ZIP manifest: ${error.message || error}`
+        );
       }
 
-      const currentById = validatePackageManifest(manifest, lesson);
-      validateZipFileNames(zip, manifest);
-      await preflightPackage(zip, manifest);
+      if (
+        !manifest ||
+        manifest.format !== PACKAGE_FORMAT ||
+        !Array.isArray(manifest.items) ||
+        !manifest.items.length
+      ) {
+        throw new Error("Unsupported or empty TTS ZIP package manifest.");
+      }
 
-      for (let index = 0; index < manifest.items.length; index++) {
-        const entry = manifest.items[index];
-        const item = currentById.get(String(entry.item_id));
+      const selectedScope = $("lesson-select").value;
+      const isAllMissingScope =
+        selectedScope === ALL_MISSING_VALUE;
+
+      if (
+        (manifest.scope === "all_missing") !== isAllMissingScope ||
+        !["all_missing", "lesson"].includes(manifest.scope)
+      ) {
+        throw new Error(
+          "The ZIP scope does not match the selected admin scope. " +
+          "Select the same lesson or all-lessons option used to create " +
+          "the generation manifest."
+        );
+      }
+
+      if (manifest.scope === "lesson") {
+        if (manifest.lesson_id !== selectedScope) {
+          throw new Error(
+            "This ZIP was generated for a different lesson."
+          );
+        }
+      } else if (manifest.lesson_id !== null) {
+        throw new Error(
+          "The all-lessons package manifest has an invalid lesson ID."
+        );
+      }
+
+      const currentById = new Map(
+        items.map(item => [String(item.id), item])
+      );
+      const seen = new Set();
+      const validatedItems = [];
+
+      for (const entry of manifest.items) {
+        const item = validateManifestEntry(entry, currentById, seen);
+
+        if (
+          manifest.scope === "lesson" &&
+          item.lesson_id !== selectedScope
+        ) {
+          throw new Error(
+            `Item ${item.id} does not belong to the selected lesson.`
+          );
+        }
+
+        if (
+          manifest.scope === "all_missing" &&
+          entry.generate_regular !== !item.regular_exists
+        ) {
+          throw new Error(
+            `Regular-audio status changed for item ${item.id}. ` +
+            "Refresh and export a new manifest."
+          );
+        }
+
+        if (
+          manifest.scope === "all_missing" &&
+          entry.generate_slow !== !item.slow_exists
+        ) {
+          throw new Error(
+            `Slow-audio status changed for item ${item.id}. ` +
+            "Refresh and export a new manifest."
+          );
+        }
+
+        validatedItems.push({ item, entry });
+      }
+
+      if (manifest.scope === "lesson" && seen.size !== items.length) {
+        throw new Error(
+          "This lesson package does not include every active item."
+        );
+      }
+
+      validateZipFiles(zip, manifest);
+      await preflightWavs(zip, manifest);
+
+      const overwriteCount = validatedItems.filter(
+        ({ item, entry }) =>
+          entry.generate_regular && item.tts_audio_path
+      ).length;
+
+      if (overwriteCount) {
+        const confirmed = window.confirm(
+          `This package will replace regular audio for ${overwriteCount} ` +
+          `item(s). Continue?`
+        );
+
+        if (!confirmed) return;
+      }
+
+      for (let index = 0; index < validatedItems.length; index++) {
+        const { item, entry } = validatedItems[index];
 
         setMessage(
           $("admin-message"),
-          `Uploading ${index + 1} of ${manifest.items.length}: ` +
+          `Uploading ${index + 1} of ${validatedItems.length}: ` +
           `${item.target_de}...`
         );
 
         try {
-          const [normalBytes, slowBytes] = await Promise.all([
-            readWavFromZip(zip, entry.regular_file),
-            readWavFromZip(zip, entry.slow_file)
-          ]);
+          let regularBlob = null;
+          let slowBlob = null;
+
+          if (entry.regular_file) {
+            const bytes = await readWavFromZip(
+              zip,
+              entry.regular_file
+            );
+            regularBlob = new Blob(
+              [bytes],
+              { type: "audio/wav" }
+            );
+          }
+
+          if (entry.slow_file) {
+            const bytes = await readWavFromZip(
+              zip,
+              entry.slow_file
+            );
+            slowBlob = new Blob(
+              [bytes],
+              { type: "audio/wav" }
+            );
+          }
 
           await uploadItemAudio(
             item,
-            new Blob([normalBytes], { type: "audio/wav" }),
-            new Blob([slowBytes], { type: "audio/wav" })
+            entry,
+            regularBlob,
+            slowBlob
           );
 
           await Promise.all([
-            logTtsUsage(item.id, entry.regular_usage),
-            logTtsUsage(item.id, entry.slow_usage)
+            entry.regular_usage
+              ? logTtsUsage(item.id, entry.regular_usage)
+              : Promise.resolve(),
+            entry.slow_usage
+              ? logTtsUsage(item.id, entry.slow_usage)
+              : Promise.resolve()
           ]);
 
           imported++;
@@ -987,14 +1462,14 @@
       if (failures.length) {
         setMessage(
           $("admin-message"),
-          `Imported ${imported} of ${manifest.items.length} item(s). ` +
+          `Imported ${imported} of ${validatedItems.length} item(s). ` +
           `Failed item(s):\n${failures.join("\n")}`,
           true
         );
       } else {
         setMessage(
           $("admin-message"),
-          `Imported regular and slow audio for ${imported} item(s).`
+          `Imported requested audio files for ${imported} item(s).`
         );
       }
     } catch (error) {
@@ -1011,7 +1486,7 @@
       );
     } finally {
       packageIsImporting = false;
-      setImportControlsDisabled(false);
+      setSelectionControlsDisabled(false);
       renderItems();
     }
   }
@@ -1040,8 +1515,6 @@
   });
 
   $("refresh-items-button").addEventListener("click", async () => {
-    $("package-file").value = "";
-    $("import-package-button").disabled = true;
     await loadItems($("lesson-select").value);
   });
 
